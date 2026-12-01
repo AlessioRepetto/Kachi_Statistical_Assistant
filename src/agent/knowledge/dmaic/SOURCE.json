@@ -1,0 +1,14 @@
+{
+ "source_dir": "docs/dmaic_ground_truth_it",
+ "copied": "2026-10-28",
+ "files": {
+  "00_metodologia_dmaic.md": "82327b33ce58efe6bbb386f6a93a4b8a27348f3c38dfd9b0f558ebd90d1af2fd",
+  "01_define.md": "0082684bb8dcbe7a8f44c4816265a08d8a46abde6f14074e4664d4902362676e",
+  "02_measure.md": "73c6c05b0b97052f150efe32d67d6e5dc89414f5af61b0883921eaf8c35a3507",
+  "03_analyze.md": "3cfd7e74376d85d862e8d8c3d9834dfc80ebe733cf75ad411e6f060ea36c2091",
+  "03a_analyze_inferenza_test.md": "0bc58e9f3c6236f44a010dfc5409ee62fe3ae8ae9ed9fa83774da94f1ea2e9a8",
+  "03b_analyze_correlazione_regressione.md": "26d1859eab00413ad054abd2bcad8fe392bd521792b6d3572e3e864d069425b7",
+  "04_improve.md": "d218d051cb9c07982619e8c25918e47ce29951003d4680f15cd5ac60b428c628",
+  "05_control.md": "3b0c3e33f29248962afd8df1bd7e4f3222d97766f626f023381a85d2cc0f81c2"
+ }
+}

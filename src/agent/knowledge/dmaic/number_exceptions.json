@@ -1,0 +1,42 @@
+{
+ "overview_02": [
+  {"value": 17, "reason": "slide number of a source reference written outside brackets (S04, slide 17); the sentence was reworded without the reference (rule 4)"}
+ ],
+ "define_06": [
+  {"value": 24, "reason": "slide number of a source reference written outside brackets (S20, slide 24, 76–81 e 85); the sentence was reworded without it (rule 4)"},
+  {"value": 76, "reason": "same source reference as 24"},
+  {"value": 81, "reason": "same source reference as 24"},
+  {"value": 85, "reason": "same source reference as 24"}
+ ],
+ "analyze_02": [
+  {"value": 48, "reason": "slide number of a source reference outside brackets (S13, slide 4–5 e 48); the sentence was reworded without it (rule 4)"}
+ ],
+ "inference_08": [
+  {"value": 54, "reason": "slide number of a source reference outside brackets (S04, slide 54); reworded as 'another source' (rule 4)"}
+ ],
+ "regression_03": [
+  {"value": 54, "reason": "slide number of a source reference outside brackets (S14, slide 54); reworded as 'another source' (rule 4)"}
+ ],
+ "measure_03": [
+  {"value": 35, "reason": "page/slide numbers of a source reference written outside brackets (S11, slide 35, e S02, pp. 35–40); the sentence was reworded without it (rule 4)"},
+  {"value": 40, "reason": "same source reference as 35"}
+ ],
+ "measure_07": [
+  {"value": 106, "reason": "page number of a source reference outside brackets (S02, p. 106); the sentence now says 'One source says that' (rule 4)"}
+ ],
+ "measure_09": [
+  {"value": 53, "reason": "slide number of a source reference outside brackets (figura di S15, slide 53); reworded as 'the figure of the source' (rule 4)"}
+ ],
+ "measure_10": [
+  {"value": 113, "reason": "page number of a source reference outside brackets (S02, p. 113); reworded as 'in one place' (rule 4)"},
+  {"value": 115, "reason": "slide number of a source reference outside brackets (S11, slide 115); reworded as 'other sources' (rule 4)"},
+  {"value": 116, "reason": "page number of a source reference outside brackets (tabella di S02, p. 116); reworded as 'the table of the source' (rule 4)"},
+  {"value": 122, "reason": "slide number of a source reference outside brackets (S06, slide 122); reworded as 'other sources' (rule 4)"}
+ ],
+ "measure_11": [
+  {"value": 292, "reason": "slide number of a source reference outside brackets (S04, slide 292); reworded as 'one source' (rule 4)"}
+ ],
+ "measure_12": [
+  {"value": 124, "reason": "slide number of a source reference outside brackets (S44, slide 124); reworded as 'a figure of the source' (rule 4)"}
+ ]
+}

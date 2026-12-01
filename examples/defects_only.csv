@@ -1,0 +1,18 @@
+Date,Line,Shift,Operator,Cycle Time,Setup Time,Temperature,Pressure,Defective,Defect Type
+2026-01-10,Line B,Night,OP01,61.94,31.22,177.47,5.85,1,Contamination
+2026-02-03,Line A,Afternoon,OP04,53.79,21.24,187.09,5.53,1,Packaging
+2026-02-09,Line B,Night,OP03,73.28,32.18,165.52,5.21,1,Scratch
+2026-02-10,Line B,Night,OP04,70.45,27.65,162.0,6.02,1,Dimension
+2026-02-20,Line A,Afternoon,OP01,68.18,27.07,175.39,5.43,1,Dimension
+2026-02-21,Line A,Afternoon,OP02,53.76,23.84,184.48,4.65,1,Scratch
+2026-05-12,Line C,Afternoon,OP01,66.67,30.78,157.78,5.41,1,Dimension
+2026-05-14,Line A,Night,OP02,64.92,18.83,170.56,5.62,1,Dimension
+2026-05-30,Line A,Morning,OP01,59.7,14.1,182.34,4.56,1,Dimension
+2026-06-16,Line C,Afternoon,OP05,56.84,27.51,175.79,5.76,1,Scratch
+2026-06-30,Line C,Night,OP05,78.13,29.06,175.94,4.8,1,Dimension
+2026-08-11,Line B,Morning,OP02,,31.21,168.72,5.58,1,Contamination
+2026-08-17,Line B,Night,OP03,75.6,28.5,185.56,6.26,1,Scratch
+2026-08-23,Line C,Night,OP04,69.53,25.64,197.84,4.59,1,Dimension
+2026-09-03,Line C,Morning,OP03,59.03,23.25,183.12,5.23,1,Dimension
+2026-09-12,Line A,Morning,OP02,67.37,23.68,172.57,5.49,1,Packaging
+2026-10-13,Line B,Night,OP02,68.65,23.73,173.17,5.25,1,Scratch

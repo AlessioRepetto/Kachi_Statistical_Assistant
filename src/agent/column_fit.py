@@ -1,0 +1,63 @@
+"""The tools that need exactly the columns named in the message (LANGUAGE_INDEPENDENCE_PLAN.md, decision «“Non
+disponibile” detto dopo aver consultato lo strumento sbagliato», adopted 2026-10-28 after a live measurement).
+
+When the message names at least two dataset columns, the tools that can use all of them and need all of them, with the
+right type (a numeric parameter only a numeric column), are read from the parameters of the registry; if they are at
+most `LIMIT`, `conversation_tools.select_tools` shows them right after the waiting proposals and the tools of the
+current results, before the ranking by words. No word of any language decides it: only the column names, their types
+and the parameters of the tools. Visibility only: every call is validated as usual.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+import pandas as pd
+
+from src.agent.capability_registry import CAPABILITIES
+from src.agent.word_edges import named
+
+LIMIT = 6
+MIN_NAMED = 2
+
+
+def column_types(frame: Any) -> dict[str, str]:
+    """«numeric» or «other» for every column of the dataset (nothing without a dataset)."""
+    if not isinstance(frame, pd.DataFrame):
+        return {}
+    return {str(c): ("numeric" if pd.api.types.is_numeric_dtype(frame[c]) else "other") for c in frame.columns}
+
+
+def named_columns(message: str, types: dict[str, str]) -> list[str]:
+    """Columns named in the message; a name inside a longer named name is not counted twice."""
+    text = message.casefold()
+    found = [c for c in types if len(c) >= 2 and named(text, c.casefold())]
+    return [c for c in found if not any(c != o and c.casefold() in o.casefold() for o in found)]
+
+
+def needs_exactly(cap, columns: list[str], types: dict[str, str]) -> bool:
+    """The tool can use every named column and needs all of them: its required single column parameters, plus a list
+    when it has one, take exactly the named columns (numeric parameters only numeric columns)."""
+    params = [p for p in cap.parameters if "column" in p.kind]
+    if not params:
+        return False
+    numeric = [c for c in columns if types[c] == "numeric"]
+    req_num = [p for p in params if p.kind == "numeric_column" and p.required]
+    req_any = [p for p in params if p.kind == "column" and p.required]
+    lists = [p for p in params if p.kind == "column_list"]
+    if len(numeric) < len(req_num):
+        return False
+    rest = len(columns) - len(req_num)
+    if lists:
+        to_list = rest - len(req_any)
+        list_numeric = lists[0].column_type == "numeric"
+        return to_list >= max(1, lists[0].min_items or 1) and not (list_numeric and len(numeric) - len(req_num) < to_list)
+    return rest == len(req_any)
+
+
+def exact_fits(message: str, types: dict[str, str]) -> list[str]:
+    """The tools that need exactly the columns named in the message, when they are at most `LIMIT`; otherwise none."""
+    columns = named_columns(message, types)
+    if len(columns) < MIN_NAMED:
+        return []
+    fits = [cap.id for cap in CAPABILITIES if needs_exactly(cap, columns, types)]
+    return fits if len(fits) <= LIMIT else []

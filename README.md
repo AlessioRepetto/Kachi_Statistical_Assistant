@@ -1,0 +1,102 @@
+# Kachi
+
+*Statistical analysis for Lean Six Sigma.*
+
+Kachi is a Python/Streamlit application for Lean Six Sigma work: guided pages for statistical analysis, quality tools, design of experiments and reporting, plus an AI Assistant that explains, guides and runs the same analyses on your data. No notebooks or code are needed. It is meant as an accessible alternative to common statistical analysis software, not as a replacement for expert methodological judgement.
+
+The complete documentation of every page is in [USER_GUIDE.md](USER_GUIDE.md), also available on the **User Guide** page of the application.
+
+## Features
+
+Manual pages, working on the dataset you upload:
+
+- loading and preparation of CSV, XLSX and XLS files, with date recognition and derived period columns;
+- overview, types, missing values, duplicates, descriptive statistics and IQR outliers;
+- exploratory charts;
+- Shapiro-Wilk and Anderson-Darling normality;
+- parametric, non-parametric and proportion tests;
+- one-way and two-way ANOVA with Tukey post-hoc;
+- correlation and simple/multiple linear regression;
+- Pareto analysis;
+- I-MR, Xbar-R, P and C control charts;
+- normal capability with Cp/Cpk/Pp/Ppk, DPMO and sigma level;
+- Cause & Effect Matrix and FMEA with RPN, from tables you enter;
+- two-level full factorial DOE: design generation and analysis;
+- Report Builder with comments, preview and HTML/Excel export.
+
+**AI Assistant** (page 15), answering in your language:
+
+- explains statistical and Six Sigma concepts and how the application works, helps you frame a problem and plan a DMAIC path;
+- runs 40 registered analyses covering the functions of pages 01–14, up to five per request, only after the application has checked dataset, columns, types, parameters and methodological suitability;
+- discusses validated results and drafts e-mails, comments and summaries from them;
+- manages the report, dataset preparation, summary tables per period and downloads on request;
+- **Statistical Assessment**: takes one question about your data and, after a short form and your confirmation of the column roles, runs by itself the analyses of the Define, Measure and Analyze stages and delivers a written review.
+
+## Requirements
+
+- Python 3.13 (the versions in `requirements.txt` are those tested with Python 3.13.14).
+- For the AI Assistant only: an account with a supported AI provider, or a local Ollama installation. The manual pages work without it.
+
+## Installation and start
+
+From the folder of the project:
+
+```bash
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+On macOS and Linux, activate the environment with `source .venv/bin/activate`.
+
+## AI provider configuration
+
+Open **AI configuration** on page **15 — AI Assistant** and set provider, model, optional endpoint, temperature and API key. Saving validates the fields and writes them to a local `.env` file, which stays on your computer; it does not call the provider and does not check credentials or quota. An existing key is never shown: choose **Keep the current one**, **Replace** or **Remove**.
+
+Alternatively, copy `.env.example` to `.env` and fill it in:
+
+```dotenv
+LLM_PROVIDER=openai
+LLM_MODEL=<model-name>
+LLM_API_KEY=<key-if-required>
+LLM_BASE_URL=
+LLM_TEMPERATURE=0
+```
+
+Supported providers:
+
+- `openai` — requires `LLM_API_KEY`;
+- `mistral` — requires `LLM_API_KEY`;
+- `gemini` — Gemini Developer API, requires a Google AI Studio key in `LLM_API_KEY`; leave `LLM_BASE_URL` empty and do not enable `GOOGLE_GENAI_USE_VERTEXAI`;
+- `ollama` — local, default URL `http://localhost:11434`;
+- `ollama_cloud` — OpenAI-compatible endpoint, default `https://ollama.com/v1`, requires `LLM_API_KEY`.
+
+The model must support native tool calls, and `LLM_MODEL` must be a model identifier available to your account. After editing `.env` by hand, restart Streamlit.
+
+## What is sent to the AI provider
+
+Every statistical number is computed by the application's Python functions, never by the language model. The model receives your messages, a limited profile of the dataset (types, missing values, distributions, frequent category labels, minimum, maximum and date range of a column; never rows), the facts you declared and the tables of validated results. It never receives dataset rows, identifier values, figures, the content of the report or credentials. It never generates replacement data, imputes or removes observations, or executes generated code. Details: sections 15 and **Statistical Assessment** of [USER_GUIDE.md](USER_GUIDE.md).
+
+## Guarantees
+
+- Numeric parameters come from you, from a default or from a validated result; a one-sided test runs only after you confirm its direction.
+- No observation is invented, imputed, removed or modified silently; changes to the dataset or the report wait for your confirmation.
+- The assistant's text is checked: numbers absent from the results, causal wording on associations and capability judged without a stable control chart add fixed notes.
+- Methods the application does not implement (for example CUSUM/EWMA or logistic regression) are explained and declared not available, never replaced by a similar method or simulated.
+
+## Known limitations
+
+- Control charts apply only the implemented rules (points beyond the limits, runs on the same side); stability is never assumed.
+- Normal capability does not check normality automatically: the methodological warning is part of the result.
+- Cause & Effect Matrix and FMEA compute only from the scores you provide.
+- The quality of the explanations depends on the configured model; the assistant's memory lasts for the current session.
+- The interface and the fixed texts of the application are in English; the assistant answers in the language of your question.
+
+## Example datasets
+
+The `examples/` folder contains synthetic data for continuous processes, defects, control charts, capability, planning tools and DOE.
+
+## Methodological note
+
+The application is a didactic-operational tool. Conclusions must be evaluated together with knowledge of the process, quality and representativeness of the data, the measurement system, statistical assumptions and study design. In saturated DOEs or without residual degrees of freedom, effects may serve for screening, but p-values and inferential conclusions are not reliable.

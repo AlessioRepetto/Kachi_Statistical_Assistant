@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+from src.agent.capabilities.common import (
+    ALPHA,
+    GROUP_FIGURE_COLUMNS,
+    GROUP_FIGURE_TABLES,
+    MEASURES,
+    RESIDUAL_FIGURE_COLUMNS,
+    RESIDUAL_FIGURE_METRICS,
+    RESIDUAL_FIGURE_TABLES,
+)
+from src.agent.checks_models import (
+    multiple_regression_checks,
+    one_way_anova_checks,
+    simple_regression_checks,
+    two_way_anova_checks,
+)
+from src.agent.contracts import Capability, DatasetContract, ParameterSpec, ResultContract
+from src.agent.tools import correlation_matrix_tool
+from src.agent.tools.model_tools import (
+    multiple_linear_regression_tool,
+    one_way_anova_tool,
+    simple_linear_regression_tool,
+    two_way_anova_tool,
+)
+from src.agent.validation import correlation_checks
+
+
+COEFFICIENT_COLUMNS = ("term", "coefficient", "std_error", "t_value", "p_value", "ci_low", "ci_high")
+REGRESSION_METRICS = ("n", "r_squared", "adj_r_squared", "rmse", "mae", "alpha", "y_col", "x_cols")
+
+
+MODEL_CAPABILITIES: tuple[Capability, ...] = (
+    Capability(
+        id="one_way_anova",
+        name="One-way ANOVA with Tukey",
+        category="statistics",
+        purpose="Compare the mean of a numeric variable between two or more independent groups.",
+        dataset_required=True,
+        supported_request_examples=("Do the machines have different mean times? Run an ANOVA on cycle_time by machine.",),
+        unsupported_request_examples=("Compare before and after on the same units.", "Repeated-measures ANOVA."),
+        limitations=(
+            "Independent groups: not for paired or repeated measures.",
+            "It requires at least 2 levels and at least 2 observations per level (at most 30 levels); non-zero within-group variance.",
+            "It includes the Tukey post-hoc comparisons; the assumptions (normal residuals, homogeneous variances) are not verified automatically.",
+            "Rows with missing or non-numeric values are excluded and declared.",
+        ),
+        parameters=(ParameterSpec("response_col", "numeric_column", min_valid=3,
+                                  description="Numeric response variable.",
+                                  question="Which numeric column is the response?"),
+                    ParameterSpec("group_col", "column", description="Factor/group column.",
+                                  question="Which column defines the groups?"), ALPHA),
+        dataset_contract=DatasetContract(min_rows=4),
+        result_contract=ResultContract(
+            ("n", "groups", "alpha", "p_value", "decision", "f_statistic", "df_between", "df_within", "spread_ratio",
+             *RESIDUAL_FIGURE_METRICS),
+            ("anova_table", "group_summary", "tukey_table"), (*GROUP_FIGURE_TABLES, *RESIDUAL_FIGURE_TABLES),
+            ranges={"p_value": (0, 1)},
+            table_columns={"anova_table": ("term", "sum_sq", "df", "F", "PR(>F)"),
+                           "tukey_table": ("group1", "group2", "meandiff", "p-adj", "lower", "upper", "reject"),
+                           **GROUP_FIGURE_COLUMNS, **RESIDUAL_FIGURE_COLUMNS,
+                           "residual_curve": ("group", "fitted", "n", "q1", "median", "q3", "iqr")},
+            p_value_columns={"anova_table": ("PR(>F)",), "tukey_table": ("p-adj",)}, nullable_p_columns=True,
+            nullable_metrics=("spread_ratio", *RESIDUAL_FIGURE_METRICS)),
+        parameter_checks=one_way_anova_checks,
+        executor=one_way_anova_tool,
+    ),
+    Capability(
+        id="two_way_anova",
+        name="Two-way ANOVA",
+        category="statistics",
+        purpose=("Assess the effect of two categorical factors, with or without interaction, on a numeric variable. Its "
+                 "table cell_means gives the number of rows (n) and the mean of the response for every pair of levels "
+                 "of the two factors: with a 0/1 response it is a cross table of shares (e.g. the defect rate of each "
+                 "machine with each supplier), and its n alone is the cross table of counts of the two factors; useful "
+                 "also when the test itself is not of interest, and to compare one factor within each level of the "
+                 "other."),
+        dataset_required=True,
+        supported_request_examples=("Assess the effect of operator and shift on cycle_time, with interaction.",),
+        unsupported_request_examples=("ANOVA with three factors.", "Post-hoc test for the two-way."),
+        limitations=(
+            "Exactly two distinct factors with at least 2 levels each (at most 30).",
+            "Non-estimable designs (missing cells with interaction, no residual degrees of freedom) are blocked: cells are not invented.",
+            "An unbalanced design produces a warning; the assumptions are not verified automatically.",
+            "It does not include post-hoc comparisons.",
+        ),
+        parameters=(ParameterSpec("response_col", "numeric_column", min_valid=3, description="Numeric response variable.",
+                                  question="Which numeric column is the response?"),
+                    ParameterSpec("factor_a", "column", description="First categorical factor.",
+                                  question="Which column is factor A?"),
+                    ParameterSpec("factor_b", "column", description="Second categorical factor, different from the first.",
+                                  question="Which column is factor B?"),
+                    ALPHA,
+                    ParameterSpec("include_interaction", "boolean", required=False, default=True,
+                                  description="True includes the A×B interaction (default).",
+                                  question="Do you want to include the A×B interaction?")),
+        dataset_contract=DatasetContract(min_rows=4),
+        result_contract=ResultContract(
+            ("n", "alpha", "factor_a", "factor_b", "factor_a_levels", "factor_b_levels", "include_interaction",
+             "residual_df", "lines_reading", "effect_reversal", *RESIDUAL_FIGURE_METRICS),
+            ("anova_table", "decisions", "cell_means"), ("interaction_lines", *RESIDUAL_FIGURE_TABLES),
+            table_columns={"anova_table": ("term", "label", "sum_sq", "df"), "decisions": ("term", "label", "p_value", "decision"),
+                           "cell_means": ("level_a", "level_b", "n", "mean"),
+                           "interaction_lines": ("level_b", "n_means", "mean_at_first_a", "mean_at_last_a",
+                                                 "change_first_to_last", "effect_range"),
+                           **RESIDUAL_FIGURE_COLUMNS},
+            p_value_columns={"anova_table": ("PR(>F)",), "decisions": ("p_value",)}, nullable_p_columns=True,
+            nullable_metrics=("effect_reversal", *RESIDUAL_FIGURE_METRICS)),
+        parameter_checks=two_way_anova_checks,
+        executor=two_way_anova_tool,
+    ),
+    Capability(
+        id="correlation_matrix",
+        name="Correlation matrix",
+        category="statistics",
+        purpose="Calculate correlations and p-values between at least two numeric variables.",
+        dataset_required=True,
+        supported_request_examples=("Calculate the Pearson correlation between pressure and yield.",),
+        unsupported_request_examples=("Prove that pressure causes the yield.",),
+        limitations=(
+            "It uses only complete rows on the selected columns.",
+            "Correlation does not demonstrate causality.",
+        ),
+        parameters=(ParameterSpec("columns", "column_list", min_items=2, column_type="numeric",
+                                  description="At least two distinct, non-constant numeric columns.",
+                                  question="Which columns do you want to correlate (at least two)?"),
+                    ParameterSpec("method", "choice", required=False, default="pearson",
+                                  choices=("pearson", "spearman", "kendall"),
+                                  description="Correlation method.", question="Which method do you want to use?")),
+        dataset_contract=DatasetContract(min_rows=3),
+        result_contract=ResultContract(("n", "method", "columns"), ("correlation", "p_values"),
+                                       ("nonlinear_pairs", "shape_measures"),
+                                       table_columns={"nonlinear_pairs": ("var_a", "var_b", "r", "n"),
+                                                      "shape_measures": ("measure", "value")}),
+        parameter_checks=correlation_checks,
+        executor=correlation_matrix_tool,
+    ),
+    Capability(
+        id="simple_linear_regression",
+        name="Simple linear regression",
+        category="statistics",
+        purpose="Model a numeric response with a single numeric predictor.",
+        dataset_required=True,
+        supported_request_examples=("Run a regression of yield on pressure.",),
+        unsupported_request_examples=("Prove that pressure causes the yield.", "Choose the best model."),
+        limitations=(
+            "It describes an association conditional on the model: it does not demonstrate causality.",
+            "It requires at least 3 complete finite pairs, non-constant X and non-constant Y; perfect fit blocked.",
+            "The residuals must be read in the diagnostic charts before trusting the model.",
+        ),
+        parameters=(ParameterSpec("y_col", "numeric_column", min_valid=3, description="Numeric response variable.",
+                                  question="Which numeric column is the response Y?"),
+                    ParameterSpec("x_col", "numeric_column", min_valid=3,
+                                  description="Numeric predictor, different from Y.",
+                                  question="Which numeric column is the predictor X?"), ALPHA),
+        dataset_contract=DatasetContract(min_rows=3),
+        result_contract=ResultContract(
+            (*REGRESSION_METRICS, "xy_reading", "turning_x", "n_off_trend", *RESIDUAL_FIGURE_METRICS), ("coefficients",),
+            ("xy_curve", *RESIDUAL_FIGURE_TABLES), ranges={"r_squared": (0, 1)},
+            table_columns={"coefficients": COEFFICIENT_COLUMNS, "xy_curve": ("x", "y_curve", "spread_in_third"),
+                           **RESIDUAL_FIGURE_COLUMNS},
+            p_value_columns={"coefficients": ("p_value",)},
+            nullable_metrics=("turning_x", "n_off_trend", *RESIDUAL_FIGURE_METRICS)),
+        parameter_checks=simple_regression_checks,
+        executor=simple_linear_regression_tool,
+    ),
+    Capability(
+        id="multiple_linear_regression",
+        name="Multiple linear regression",
+        category="statistics",
+        purpose=("Model a numeric response with several predictors chosen by the user (categorical ones become "
+                 "dummies). The coefficient of a predictor is its association with the response with the other "
+                 "predictors held fixed: for a categorical predictor, the difference of each level from the reference "
+                 "level at equal values of the others (e.g. whether one supplier is slower also at equal order size)."),
+        dataset_required=True,
+        supported_request_examples=("Model yield as a function of pressure, temperature and shift.",),
+        unsupported_request_examples=("Automatically select the best predictors.", "Prove that temperature causes the yield."),
+        limitations=(
+            "The predictors are an explicit list chosen by the user (at most 10); no automatic selection.",
+            "Non-numeric variables are encoded with dummy drop_first=True: reference and columns are declared (categorical with at most 20 levels, at most 30 encoded columns).",
+            "Constant predictors, conflicting names after encoding, perfect collinearity and insufficient observations are blocked.",
+            "The VIF is calculated by the existing code on the predictor columns without intercept: it must be read with caution.",
+            "It does not demonstrate causality; the residuals must be read in the diagnostic charts.",
+        ),
+        parameters=(ParameterSpec("y_col", "numeric_column", min_valid=5, description="Numeric response variable.",
+                                  question="Which numeric column is the response Y?"),
+                    ParameterSpec("x_cols", "column_list", min_items=1, max_items=10,
+                                  description="Explicit list of predictors (numeric or categorical), different from Y.",
+                                  question="Which columns do you want to use as predictors?"), ALPHA),
+        dataset_contract=DatasetContract(min_rows=5),
+        result_contract=ResultContract(
+            (*REGRESSION_METRICS, "n_predictors_after_encoding", *RESIDUAL_FIGURE_METRICS), ("coefficients", "vif"),
+            ("encoding", *RESIDUAL_FIGURE_TABLES), ranges={"r_squared": (0, 1)},
+            table_columns={"coefficients": COEFFICIENT_COLUMNS, "vif": ("variable", "vif"), **RESIDUAL_FIGURE_COLUMNS},
+            p_value_columns={"coefficients": ("p_value",)}, nullable_metrics=RESIDUAL_FIGURE_METRICS),
+        parameter_checks=multiple_regression_checks,
+        executor=multiple_linear_regression_tool,
+    ),
+)

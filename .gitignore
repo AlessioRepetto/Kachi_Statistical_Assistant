@@ -1,0 +1,33 @@
+# This repository holds only the product: everything at the top level is excluded, then admitted by name.
+/*
+!/.gitignore
+!/.gitattributes
+!/app.py
+!/pages/
+!/src/
+!/requirements.txt
+!/USER_GUIDE.md
+!/README.md
+!/examples/
+!/.env.example
+
+# Secrets, in any folder: the real configuration and any variant of it, keys and certificates.
+.env
+.env.*
+!/.env.example
+secrets.toml
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Local environment, caches and temporary files.
+.venv/
+.uv-cache/
+.uv-python/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.tmp_*
+*.tmp
+*.log
