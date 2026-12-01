@@ -6,6 +6,7 @@ that the request is quoted from the user's current message) and runs the action 
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -262,9 +263,45 @@ def report_clear(ctx: ActionContext, args: dict[str, Any]) -> dict[str, Any]:
     return {"message": f"Report cleared ({count} items removed).", "report_changed": True}
 
 
+# The executive summary is plain text (the HTML report escapes it): the Markdown marks of a chat answer would show.
+_RULE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$")
+_LINE_MARK = re.compile(r"^\s{0,3}(?:#{1,6}\s+|>\s?)")
+_BULLET = re.compile(r"^(\s*)[*+]\s+")
+_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+_CODE = re.compile(r"`([^`\n]+)`")
+_STRONG = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
+_EMPHASIS = re.compile(r"(?<![\w*])\*(?=\S)([^*\n]+?)(?<=\S)\*(?![\w*])")
+
+
+def plain_text(text: str) -> str:
+    """The text without Markdown marks (headings, rules, quotes, bold, italics, code, links): the words and the
+    line breaks stay, a bullet becomes «- »."""
+    lines = []
+    for line in text.strip().splitlines():
+        if _RULE.match(line):
+            continue
+        line = _BULLET.sub(r"\1- ", _LINE_MARK.sub("", line))
+        line = _EMPHASIS.sub(r"\1", _STRONG.sub(r"\2", _CODE.sub(r"\1", _LINK.sub(r"\1 (\2)", line))))
+        lines.append(line.rstrip())
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def summary_block(text: str) -> str:
+    """The block added at the end of the executive summary, by the assistant's action or by the page's button."""
+    return f"Assistant observations ({datetime.now():%Y-%m-%d %H:%M}):\n{plain_text(text)}"
+
+
+def in_summary(text: str, summary: str) -> bool:
+    """True while the summary holds the text as it would be added (spaces aside): the button is then off."""
+    words = " ".join(plain_text(text).split())
+    return bool(words) and words in " ".join(summary.split())
+
+
 def report_append_summary(ctx: ActionContext, args: dict[str, Any]) -> dict[str, Any]:
-    text = args["text"].strip()
-    _port(ctx.ports, "report_summary_append")(f"Assistant observations ({datetime.now():%Y-%m-%d %H:%M}):\n{text}")
+    text = plain_text(args["text"])
+    if not text:
+        raise ActionRefused("The text to add to the executive summary is empty: nothing was added.")
+    _port(ctx.ports, "report_summary_append")(summary_block(text))
     quoted = "\n".join("> " + line for line in text.splitlines())
     return {"message": f"Added to the executive summary:\n\n{quoted}\n\nYou can edit it on the Report Builder page; "
                        "it is included in the HTML export.", "report_changed": True, "ui": "report_panel"}

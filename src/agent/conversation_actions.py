@@ -508,19 +508,24 @@ def tidy_call(call: dict[str, Any]) -> dict[str, Any]:
 
 def with_draft(result: dict[str, Any], call: dict[str, Any], ports) -> dict[str, Any]:
     """When a report action carrying text written for the user (a comment) does not run, show that text with the
-    deterministic outcome instead of losing it. With an empty report nothing can be asked: the turn is an answer."""
+    deterministic outcome instead of losing it. With an empty report nothing can be asked: the turn is an answer.
+    A text for the executive summary goes with the answer (`summary_draft`): the page's button adds it as shown."""
     field = DRAFT_FIELDS.get(call.get("name"))
     text = (call.get("args") or {}).get(field) if field else None
     if (result.get("status") == WorkflowStatus.OK or result.get("pending_action") or not isinstance(text, str)
             or not text.strip()):
         return result
-    quoted = "\n".join("> " + line for line in text.strip()[:_draft_limit(call["name"], field)].splitlines())
-    hint = ("To save it in the report, first add the result to the report, then ask again for the comment."
-            if call.get("name") == "report_set_comment" and _report_titles(ports) == []
-            else "You can copy it, or repeat the request when the report operation is possible.")
+    draft = text.strip()[:_draft_limit(call["name"], field)]
+    quoted = "\n".join("> " + line for line in draft.splitlines())
+    if call.get("name") == SUMMARY:
+        hint, extra = "To add it to the executive summary as it is, use the button below.", {"summary_draft": draft}
+    elif call.get("name") == "report_set_comment" and _report_titles(ports) == []:
+        hint, extra = "To save it in the report, first add the result to the report, then ask again for the comment.", {}
+    else:
+        hint, extra = "You can copy it, or repeat the request when the report operation is possible.", {}
     response = (f"{result['final_response']}\n\nPrepared text, not saved in the report:\n\n{quoted}\n\n{hint}")
     status = WorkflowStatus.OK if _report_titles(ports) == [] else result["status"]
-    return {**result, "status": status, "final_response": response, "draft_shown": True}
+    return {**result, "status": status, "final_response": response, "draft_shown": True, **extra}
 
 
 def settle_pending_action(pending: dict[str, Any], confirmed: bool, *, data, artifacts, ports) -> dict[str, Any]:

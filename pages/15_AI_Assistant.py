@@ -4,7 +4,7 @@ import pandas as pd
 import streamlit as st
 
 from src.agent import summary_table
-from src.agent.actions import ActionRefused, add_results, left_out_line
+from src.agent.actions import ActionRefused, add_results, in_summary, left_out_line, summary_block
 from src.agent.capability_registry import CAPABILITIES
 from src.agent.checks_tables import blank_fmea_template
 from src.agent.configuration import beta_test_conversation_enabled, configuration_values, save_configuration
@@ -23,6 +23,7 @@ from src.agent.dmaic_auto import texts as project_texts
 from src.agent.llm_factory import LLMConfigurationError, SUPPORTED_PROVIDERS, get_chat_model, load_llm_settings
 from src.agent.investigation import readable_lines as investigation_lines
 from src.agent.presentation import plan_view
+from src.agent.proposal_check import gives_assessment
 from src.agent.rendering import figures_for, panel_details, table_title, tables_for
 from src.agent.session_support import (
     build_ports,
@@ -202,7 +203,12 @@ elif prompt and model is not None:
         if project_phase in project_mode.TALKING:
             project_mode.message(st.session_state, prompt, model)
         else:
-            run_conversation_turn(st.session_state, prompt, model, ports)
+            work = run_conversation_turn(st.session_state, prompt, model, ports)
+            answer = st.session_state["agent_messages"][-1]
+            if work.get("summary_draft"):  # a text for the executive summary not saved: its button adds it
+                answer["summary_text"] = work["summary_draft"]
+            elif gives_assessment(work.get("trace", [])):  # an evaluation or conclusions: the answer as shown
+                answer["summary_text"] = answer["content"]
     if project_mode.phase(st.session_state) != project_phase:
         st.rerun()  # the input above was drawn for the earlier phase: on the roles screen it must be off (10 §3)
     data = st.session_state.get("data")
@@ -229,6 +235,15 @@ def _add(artifact_ids: list[str], place: str) -> None:
         return
     line = left_out_line(outcome)
     st.session_state["agent_report_line"] = (place, line) if line else None
+
+
+def summary_button(message_index: int, text: str) -> None:
+    """«Add to executive summary» under the Statistical Assessment's delivery and under a text prepared for the summary
+    and not saved: the click adds the text as shown, in plain text, without the model; «In executive summary» (off)
+    while the summary holds it, read at every drawing."""
+    present = in_summary(text, report_state.get_executive_summary())
+    st.button("In executive summary" if present else "Add to executive summary", key=f"exec_summary_{message_index}",
+              disabled=present, on_click=lambda: report_state.append_executive_summary(summary_block(text)))
 
 
 def _weights(columns, prefix):
@@ -652,6 +667,8 @@ downloads_panel()
 for message_index, message in enumerate(st.session_state["agent_messages"]):
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
+        if message.get("summary_text"):
+            summary_button(message_index, message["summary_text"])
         if message.get("artifact_ids"):
             render_results(message_index, message["artifact_ids"], message.get("artifact_notes"))
 

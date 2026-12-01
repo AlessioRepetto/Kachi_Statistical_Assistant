@@ -180,7 +180,7 @@ def step(state, model) -> None:
     args = (work, model, project["columns"], session.app_texts, session.known_language)
     delivery = D.partial(*args) if project["stop"] and work.queue else D.deliver(*args)
     done = [c for c in work.closed if c.done]
-    state["agent_messages"].append({"role": "assistant", "content": delivery.text,
+    state["agent_messages"].append({"role": "assistant", "content": delivery.text, "summary_text": delivery.text,
                                     "artifact_ids": [i for c in done for i in c.artifacts]})
     session.reconcile(dataset_fingerprint(state["data"], project["name"]), state["agent_tables"])
     session.remember(project["first"], delivery.text, bool(done), [get_capability(c.item.tool).name for c in done],
