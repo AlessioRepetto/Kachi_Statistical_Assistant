@@ -61,6 +61,7 @@ class Filled(BaseModel):
     exposure_quote: str
     event: str
     direction: Literal[DIRECTIONS]
+    direction_quote: str
     magnitude: Literal[MAGNITUDES]
     magnitude_quote: str
     target: str
@@ -232,9 +233,9 @@ def fill(opening: Opening, answers: list[str], note: str, data: pd.DataFrame,
     """Second exchange (09 §4; 14 B.4): the answers of the form's boxes (one per question, in order) and the free
     note. The person's messages are the first message, each answer that is not empty and the note, apart: the person's
     words are looked for only there, never in the questions. The model receives each question with its answer and the
-    note. Then Python's checks; a field that fails stays empty, with its reason. Also the model's words of the items
-    the person can write in the box (`WRITTEN`) that the checks emptied: shown there for reference only, never counted
-    (06 §3)."""
+    note. Then Python's checks; a field that fails stays empty, with its reason. Also what the model proposed and the
+    checks did not keep (`not_read`): shown in the box for reference only, never counted (06 §3; correction 2 of
+    file 15)."""
     log: list[str] = []
     answers = [(a or "").strip() for a in answers] + [""] * (len(opening.questions) - len(answers))
     note = (note or "").strip()
@@ -251,7 +252,33 @@ def fill(opening: Opening, answers: list[str], note: str, data: pd.DataFrame,
         return Sheet(opening.language, messages, columns={c: Column("not_used") for c in columns}), log, {}
     causes = {row["column"]: row for row in opening.table if row["role"] == "cause"}  # proposed with the questions
     sheet = checked(filled, opening.language, messages, data, columns, log, causes)
-    return sheet, log, {k: words for k in WRITTEN if not getattr(sheet, k) and (words := getattr(filled, k).strip())}
+    return sheet, log, not_read(filled, sheet)
+
+
+def not_read(f: Filled, sheet: Sheet) -> dict[str, str]:
+    """Correction 2 of file 15: every item the model proposed that the checks emptied or changed, with the model's
+    text, for the box: the person sees what was not read and can give it there. Never part of the sheet."""
+    out = {name: text.strip() for name in (*WRITTEN, "target", "cause_text", "solution", "change", "long_pairs",
+                                           "inadequate_part")
+           if (text := getattr(f, name)).strip() and not getattr(sheet, name)}
+    joined = lambda *texts: ", ".join(t.strip() for t in texts if t.strip())  # noqa: E731
+    event = f" = {f.event.strip()}" if f.measure_type == "yes_no" and f.event.strip() else ""
+    pending = {"measure_col": f.measure_col.strip() + event if f.measure_col.strip() and not sheet.measure_col else "",
+               "direction": f.direction if f.direction != "unsaid" and sheet.direction == "unsaid" else "",
+               "magnitude": f.magnitude if f.magnitude in ("mean", "median", "variability")
+               and sheet.measure_type == "numeric" and sheet.magnitude == "unsaid" else "",
+               "reliability": f.reliability if f.reliability != sheet.reliability else "",
+               "reference": f.reference_value if sheet.reference_value is None else "",
+               "specs": joined(f.spec_lower, f.spec_upper, f.spec_lower_col, f.spec_upper_col) if sheet.specs is None
+               else "",
+               "pairs": joined(*f.paired_columns) if not sheet.pairs else "",
+               "comparison": joined(f.comparison_col, f.worse_group, f.other_group) if f.comparison_col.strip()
+               and not sheet.comparison_col else "",
+               "order_col": f.order_col if not sheet.order_col else "",
+               "stream_col": f.stream_col if not sheet.stream_col else "",
+               "no_defect": f.no_defect_value if sheet.no_defect is None else "",
+               "cause_col": f.cause_col if sheet.cause_text and not sheet.cause_col else ""}
+    return out | {name: text.strip() for name, text in pending.items() if text.strip()}
 
 
 def number_said(text: str, quote: str) -> float | None:
@@ -395,12 +422,15 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
             log.append(f"role of {name!r}: 'cause' of the questions kept over the model's {role!r} after the answer: "
                        "the person did not name the column")
             roles[name] = normalized(data, name, "cause", causes[name]["modifiable"], causes[name]["reading"] or "")
+    direction = f.direction if f.direction != "unsaid" and said("direction quote", f.direction_quote) else "unsaid"
+    if direction != f.direction:
+        log.append(f"direction {f.direction!r} without the person's words: unsaid")
     asked = f.magnitude in ("mean", "median", "variability") and said("magnitude quote", f.magnitude_quote)
     if f.magnitude in ("mean", "median", "variability") and not asked:
         log.append(f"magnitude {f.magnitude!r} without the person's words: unsaid")
     return Sheet(language=language, messages=messages, effect=effect, population=population,
                  measure_quote=measure_quote if measure else "", measure_col=measure, measure_type=kind_of,
-                 event=event, direction=f.direction, magnitude="share" if kind_of == "yes_no" else
+                 event=event, direction=direction, magnitude="share" if kind_of == "yes_no" else
                  f.magnitude if asked and kind_of == "numeric" else "unsaid",
                  target=target or None, comparison_quote=comparison_quote if comparison else "",
                  comparison_col=comparison, worse_group=worse, other_group=other,

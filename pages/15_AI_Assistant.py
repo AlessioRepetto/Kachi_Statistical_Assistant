@@ -596,7 +596,8 @@ def roles_screen(drawn: str) -> None:
                                          key=f"dmaic_auto_{name}_{project['serial']}")
             continue
         _, name, label, options, names, current = entry
-        key = f"dmaic_auto_{name}_{project['serial']}" + (f"_{options[1:]}" if name == "event" else "")
+        key = f"dmaic_auto_{name}_{project['serial']}" + (
+            f"_{options[1:]}" if name in ("event", "worse_group", "other_group") else "")
         chosen[name] = st.selectbox(label, options, index=options.index(current) if current in options else 0,
                                     format_func=names.get, key=key)
     if project_screen.choose(state, chosen):

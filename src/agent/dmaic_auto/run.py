@@ -104,6 +104,17 @@ def group_stats(item: Item, result: dict) -> tuple[float, float] | None:
     return None
 
 
+def no_direction(item: Item, result: dict) -> bool:
+    """06 §5.2: a rank test whose medians show no direction (equal medians of the two groups, median difference after
+    minus before 0): the test says that the values differ, not which way."""
+    if item.tool == "wilcoxon_test":
+        return metrics(result).get("median_difference_after_minus_before") == 0
+    if item.tool == "mann_whitney_test":
+        a, b = group_stats(item, result)
+        return a == b
+    return False
+
+
 def tukey_pairs(result: dict, threshold: float) -> list[dict]:
     """Decision 2: the ANOVA's Tukey pairs below the threshold (`meandiff` = mean of group2 − group1)."""
     return [r for r in rows(result, "tukey_table") if r["p-adj"] < threshold]
@@ -126,16 +137,14 @@ def _expected(project: Project, c: Closed, p: float) -> str:
     if tool in ("one_sample_ttest", "one_proportion_test_dataset"):
         side = {"above": 1, "below": -1}.get(s.expected_side)
         return "supported" if side is None or side * m["difference"] > 0 else "contradicted"
+    if no_direction(c.item, c.result):  # the values differ, in no direction the medians show: never «contradicted»
+        return "supported"
     if tool in ("paired_ttest", "wilcoxon_test"):
         gap = m.get("mean_difference_after_minus_before", m.get("median_difference_after_minus_before"))
         return "supported" if worse is None or worse * gap < 0 else "contradicted"
     if s.worse_group is None:  # a pair of groups with no group expected worse: never «contradicted»
         return "supported"
     a, b = group_stats(c.item, c.result)  # group a is the expected worse group (worklist)
-    if a == b:  # equal medians in a rank test: the means of the exploration (starting value)
-        means = {str(r[c.item.column]): r["mean"] for r in rows(project.result("explore", c.item.column),
-                                                                "grouped_summary")}
-        a, b = means.get(str(c.item.args["group_a"]), 0.0), means.get(str(c.item.args["group_b"]), 0.0)
     return "supported" if worse is None or worse * (a - b) > 0 else "contradicted"
 
 

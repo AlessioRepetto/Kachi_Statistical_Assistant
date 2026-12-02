@@ -15,7 +15,8 @@ from pydantic import BaseModel, ConfigDict
 from src.agent.app_texts import localized
 from src.agent.conversation import with_known_language
 from src.agent.dmaic_auto import texts as T
-from src.agent.dmaic_auto.run import ALPHA, Outcome, Project, coefficient, metrics, read_outcomes, rows, tukey_pairs
+from src.agent.dmaic_auto.run import (ALPHA, Outcome, Project, coefficient, metrics, no_direction, read_outcomes, rows,
+                                      tukey_pairs)
 from src.agent.llm_factory import invoke_structured
 from src.agent.manual_results import written_numbers
 
@@ -202,11 +203,68 @@ def chart_line(c) -> tuple[str, str]:
     return f"time_refused:{col}", T.LINES["time_refused"].format(col=col, reason=c.reason)
 
 
+def stability(project: Project, charts) -> str:
+    """02 §2: the stability the capability needs, as the charts over time of the measure found it (correction 3 of
+    file 15): no order, no chart, signals, no signal, or only some charts possible."""
+    if not project.sheet.order_col:
+        return T.LINES["stability.no_order"]
+    charts = [c for c in charts if c.item.tool != "p_chart"]
+    done = [c for c in charts if c.done]
+    if not done:
+        return T.LINES["stability.no_chart"]
+    if any(metrics(c.result).get("violations_total") for c in done):
+        return T.LINES["stability.signals"]
+    whole = {c.item.column for c in done} == {c.item.column for c in charts}
+    return T.LINES["stability.none" if whole else "stability.partial"]
+
+
+def date_columns(project: Project, columns: list[str]) -> list[str]:
+    """The file's date columns, when none is confirmed as the time order (correction 3 of file 15)."""
+    data = project.data
+    return [c for c in columns if data is not None and c in data.columns
+            and pd.api.types.is_datetime64_any_dtype(data[c])] if not project.sheet.order_col else []
+
+
+def residuals(project: Project, names: list[str]) -> str:
+    """What the residuals of each supported regression show, from the tool's own reading (correction 3 of file 15)."""
+    out = []
+    for o in project.outcomes:
+        if o.column in names and o.tool == "simple_linear_regression":
+            m = metrics(o.result)
+            bend, fan = m.get("residual_bend"), m.get("residual_fan")
+            key = ("unread" if bend is None or fan is None else "bend_fan" if bend and fan else "bend" if bend
+                   else "fan" if fan else "fine")
+            out.append(T.WHAT[f"residuals.{key}"].format(col=o.column))
+    return "; ".join(out)
+
+
 def toward(project: Project, o: Outcome) -> bool:
     """06 §5.2: goal «toward a value» with a group expected worse among the groups compared: «supported» says only
     that the groups differ (never with a reference or pairs, §34)."""
     return o.kind == "comparison" and o.outcome == "supported" and project.sheet.direction == "toward" \
         and project.sheet.worse_group is not None and o.column == project.sheet.comparison_col
+
+
+def ranks_unread(project: Project, o: Outcome) -> bool:
+    """06 §5.2: the person's comparison by a rank test whose medians show no direction, with an expectation on the
+    direction: «supported» says only that the values differ, as with «toward a value»."""
+    s = project.sheet
+    expected = s.direction in ("lower", "higher") and (o.tool == "wilcoxon_test" or s.worse_group is not None)
+    return (o.kind == "comparison" and o.outcome == "supported" and expected and no_direction(o.item, o.result)
+            and not toward(project, o))
+
+
+def direction_unsaid(project: Project, o: Outcome) -> bool:
+    """06 §5.2: a group expected worse but no direction said by the person: «supported» says only that the groups
+    differ, as with «toward a value»."""
+    s = project.sheet
+    return (o.kind == "comparison" and o.outcome == "supported" and s.direction == "unsaid"
+            and s.worse_group is not None and o.column == s.comparison_col)
+
+
+def direction_unread(project: Project, o: Outcome) -> bool:
+    """The three cases where the test does not read which group is worse."""
+    return toward(project, o) or ranks_unread(project, o) or direction_unsaid(project, o)
 
 
 def python_lines(project: Project, columns: list[str]) -> list[tuple[str, str]]:
@@ -242,6 +300,10 @@ def python_lines(project: Project, columns: list[str]) -> list[tuple[str, str]]:
             out += [tukey_line(comparison), ("tukey_note", T.LINES["tukey_note"])]
         if toward(project, comparison):
             add("toward_value", T.LINES["toward_value"].format(col=comparison.column, group=s.worse_group))
+        elif ranks_unread(project, comparison):
+            add("ranks_direction", T.LINES["ranks_direction"].format(col=comparison.column))
+        elif direction_unsaid(project, comparison):
+            add("direction_unsaid", T.LINES["direction_unsaid"].format(col=comparison.column, group=s.worse_group))
     for c in compare_np:
         add("compare.np" if c.item.not_possible else "compare.refused", _not_possible(project, c))
     if s.pairs and any(c.item.kind == "chart" and c.item.column == s.pairs[0] and c.done for c in project.closed):
@@ -313,7 +375,10 @@ def python_lines(project: Project, columns: list[str]) -> list[tuple[str, str]]:
     add("head.limits", T.HEAD["limits"])
     if s.reliability == "not_verified":
         add("unverified", T.LINES["unverified"])
-    if not s.order_col:
+    dates = date_columns(project, columns)
+    if dates:
+        add("order_unconfirmed", T.LINES["order_unconfirmed"].format(cols=cols(dates)))
+    elif not s.order_col:
         add("no_order", T.LINES["no_order"])
     if pchart is not None:
         for r in wl.p_samples.get("discarded", []):
@@ -341,17 +406,18 @@ def python_lines(project: Project, columns: list[str]) -> list[tuple[str, str]]:
         add("normality", T.LINES["normal.no" if rejected else "normal.yes"])
     if capability:
         m = metrics(capability)
-        add("capability", T.LINES["capability"].format(limits=limits_text(s), cpk=num(m["cpk"]), ppk=num(m["ppk"]),
+        add("capability", T.LINES["capability"].format(limits=limits_text(s), ppk=num(m["ppk"]),
                                                        out=m["observed_outside_limits"], n=m["n"])
             + " " + T.WHAT["no_interval.capability"])
-        add("stability", T.LINES["stability"])
+        add("stability", stability(project, charts))
     if s.pairs and analyzed and s.role_columns("cause"):
         add("pairs.causes", T.LINES["pairs.causes"].format(col=s.pairs[0]))
     if s.change:
         add("change", T.LINES["change"].format(text=s.change))
     # 6. the suggestion of every point touched
     add("head.suggestions", T.HEAD["suggestions"])
-    out += suggestions(project, comparison, causes, not_possible + compare_np, charts, bool(rejected and capability))
+    out += suggestions(project, comparison, causes, not_possible + compare_np, charts, bool(rejected and capability),
+                       date_columns(project, columns))
     # 7. columns not used and methods not available
     add("head.unused", T.HEAD["unused"])
     unused = [c for c in columns if s.columns.get(c) is None
@@ -376,7 +442,8 @@ def python_lines(project: Project, columns: list[str]) -> list[tuple[str, str]]:
     return out
 
 
-def suggestions(project: Project, comparison, causes, not_possible, charts, nonnormal: bool) -> list[tuple[str, str]]:
+def suggestions(project: Project, comparison, causes, not_possible, charts, nonnormal: bool,
+                dates: list[str] = ()) -> list[tuple[str, str]]:
     """The tables «Fine del lavoro» of 06 §§3-5 and the small trial of 6.2, for every point touched."""
     s, out = project.sheet, []
     by = lambda outcome: [o.column for o in causes if o.outcome == outcome]  # noqa: E731
@@ -392,7 +459,7 @@ def suggestions(project: Project, comparison, causes, not_possible, charts, nonn
         for key, names in (("supported", supported), ("regression", regressions), ("not_confirmed", by(
                 "not_confirmed")), ("not_possible", list(dict.fromkeys(c.item.column for c in not_possible)))):
             if names:
-                out.append((f"s:{key}", T.SUGGEST[key].format(cols=cols(names))))
+                out.append((f"s:{key}", T.SUGGEST[key].format(cols=cols(names), residuals=residuals(project, names))))
         others = [c for c in supported if comparison is not None and c != comparison.column]
         if others and comparison.column == s.comparison_col and comparison.outcome != "not_confirmed":  # groups only
             out.append(("s:confounding", T.SUGGEST["confounding"].format(cols=cols(others))))
@@ -413,7 +480,9 @@ def suggestions(project: Project, comparison, causes, not_possible, charts, nonn
         out.append(("s:change", T.SUGGEST["change"]))
     if s.reliability == "not_verified":
         out.append(("s:unverified", T.SUGGEST["unverified"]))
-    if not s.order_col:
+    if dates:
+        out.append(("s:order_unconfirmed", T.SUGGEST["order_unconfirmed"].format(cols=cols(dates))))
+    elif not s.order_col:
         out.append(("s:no_order", T.SUGGEST["no_order"]))
     if not s.target:
         out.append(("s:target_unknown", T.SUGGEST["target_unknown"]))
@@ -515,7 +584,8 @@ def model_table(project: Project) -> list[dict]:
     if project.result("capability"):
         m = metrics(project.result("capability"))
         table.append({"stage": "Measure", "capability": True, "lower_limit": s.specs[0], "upper_limit": s.specs[1],
-                      "Cpk": num(m["cpk"]), "Ppk": num(m["ppk"]), "values_outside_limits": m["observed_outside_limits"],
+                      "Ppk": num(m["ppk"]), "index computed with the overall standard deviation": True,
+                      "values_outside_limits": m["observed_outside_limits"],
                       "normal distribution rejected at 5%": bool(normality_rejected(project)), **NO_INTERVAL})
     for c in project.closed:
         if c.item.kind in CHARTS and c.item.tool != "p_chart":
@@ -530,6 +600,7 @@ def model_table(project: Project) -> list[dict]:
                "difference confirmed by the test": o.outcome in ("supported", "contradicted")}
         table.append(row if o.kind != "comparison" else {**row, "goal is to stay at a value": True, "which group is "
                      "worse is read by the test": False} if toward(project, o) else
+                     {**row, "which group is worse is read by the test": False} if direction_unread(project, o) else
                      {**row, "goes against the person's expectation": o.outcome == "contradicted"})
     stat = "std" if s.magnitude == "variability" else "mean"
     return table + [{"stage": "Analyze", "person's comparison": c.item.kind == "comparison", "column": c.item.column,
@@ -630,7 +701,8 @@ def deliver(project: Project, model, columns: list[str], cache: dict | None = No
     if answer:
         lines.insert(1, ("model.answer", answer))
         own.append(answer)
-    at = max((i for i, (k, _) in enumerate(lines) if k.startswith(("cause:", "tukey:")) or k in ("compare", "toward_value")),
+    after = ("compare", "toward_value", "ranks_direction", "direction_unsaid")  # the hypotheses go after these
+    at = max((i for i, (k, _) in enumerate(lines) if k.startswith(("cause:", "tukey:")) or k in after),
              default=len(lines) - 1)
     for h in sorted(hypotheses, key=lambda h: p_of.get(h.column, 1.0), reverse=True):
         body = f"{h.mechanism.strip()} {h.alternative.strip()} {h.observation.strip()}"

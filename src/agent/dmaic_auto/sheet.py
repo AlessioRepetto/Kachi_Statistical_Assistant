@@ -11,7 +11,7 @@ ROLES = ("measure", "cause", "part_of_measure", "defect_type", "order", "subgrou
 MAGNITUDES = ("mean", "median", "unsaid", "share", "variability")
 RELIABILITY = ("adequate", "not_verified", "inadequate")
 MEASURE_TYPES = ("numeric", "yes_no", "count")
-DIRECTIONS = ("lower", "higher", "toward")
+DIRECTIONS = ("lower", "higher", "toward", "unsaid")
 SIDES = ("above", "below")
 PIECES = re.compile(r";|\.(?=\s|$)")  # a quote in pieces: split at «;» and at a sentence end
 WRITTEN = ("effect", "population")  # Define items the person writes in the box when the interview left them empty

@@ -172,8 +172,13 @@ def build(sheet: Sheet, data: pd.DataFrame) -> WorkList:
             added[f"{source}_paired"] = data[source].where(data[other].notna())
             why[f"{source}_paired"] = ("paired", {"source": source, "other": other})
     count = {"label_col": y, "counted_label": event}
+    level = y
+    if yes_no and not stop_reason(sheet, data):  # 06 §4.2: the share of the person's event, whatever the column type
+        level = f"{y}_event"
+        added[level] = (data[y] == event).astype(int).where(data[y].notna())  # empty rows count neither way
+        why[level] = ("event_flag", {"source": y, "event": event})
     items = [Item("measure", "profile", None, "data_quality_profile"),
-             Item("measure", "level", y, "numeric_summary", {"columns": [y]})]
+             Item("measure", "level", level, "numeric_summary", {"columns": [level]})]
     if stop_reason(sheet, data):  # 06 §4.1: the work stops after the profile, nothing else is due
         return WorkList((), tuple(items))
     measure = lambda *a, **k: items.append(Item("measure", *a, **k))  # noqa: E731

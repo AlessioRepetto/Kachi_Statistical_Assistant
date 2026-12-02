@@ -11,7 +11,7 @@ from src.agent.dmaic_auto import delivery as D
 from src.agent.dmaic_auto import interview as I
 from src.agent.dmaic_auto import run as R
 from src.agent.dmaic_auto import texts as T
-from src.agent.dmaic_auto.screen import KEPT, KEY, check, conversation, draft_sheet, say, translate_fixed
+from src.agent.dmaic_auto.screen import KEPT, KEY, PAIRS, check, conversation, draft_sheet, say, translate_fixed
 from src.agent.dmaic_auto.worklist import _day_column, define_missing
 from src.agent.session_support import sync_dataset
 from src.agent.validation import dataset_fingerprint
@@ -79,9 +79,9 @@ def check_data(state) -> None:
 
 def draft_of(sheet) -> dict:
     """The roles screen before the person's changes: the table's roles and the box's closed choices."""
-    choices = {name: getattr(sheet, name) for name in T.CHOICE if name != "no_defect"}
+    choices = {name: getattr(sheet, name) for name in T.CHOICE if name not in ("no_defect", *PAIRS)}
     return {"roles": dict(sheet.columns), "choices": {**choices, "no_defect": sheet.no_defect and sheet.no_defect[1],
-                                                      **dict.fromkeys(KEPT, "keep")}}
+                                                      **dict.fromkeys(PAIRS), **dict.fromkeys(KEPT, "keep")}}
 
 
 def message(state, text: str, model) -> None:

@@ -1,7 +1,6 @@
 """Fixed sentences and suggestions of the delivery, in English, once each (08 §5; 06 §§3-7). They reach the person's
 language through `app_texts.localized`. Column names travel between backticks, the person's words between «»."""
 from src.agent.conversation import LANGUAGE_POLICY
-from src.agent.note_texts import ENGLISH as NOTES
 
 MODEL_TEST_NAME = {"two_proportion_test_dataset": "z-test for two proportions", "two_sample_ttest": "Welch t-test",
                    "mann_whitney_test": "Mann-Whitney test", "one_way_anova": "one-way ANOVA",
@@ -95,9 +94,16 @@ WHAT = {  # the numbers of a test line, before «Test:»
     "interval": ", 95% interval from {lo} to {hi}",  # after the estimate (course 03a §§4.2, 5.4, 7.3; 03b §5.3)
     "no_interval.ranks": "; the rank test gives no interval for this difference",
     "no_interval.few_values": ", 95% interval not computed: fewer than 30 values",
-    "no_interval.capability": "The uncertainty of Cpk and Ppk is not computed: the method is not available here.",
+    "no_interval.capability": "The uncertainty of Ppk is not computed: the method is not available here.",
     "no_interval.median": "(95% interval of the median not computed: the method is not available here)",
     "pairs_ranks": "{n} pairs: median difference after minus before {diff}",
+    # the residuals of a regression, as the tool reads them (`residual_bend`, `residual_fan`)
+    "residuals.bend": "`{col}`, a bend: a straight line does not follow the data",
+    "residuals.fan": "`{col}`, a fan: their spread changes along the fitted values",
+    "residuals.bend_fan": "`{col}`, a bend and a fan: a straight line does not follow the data and their spread "
+                          "changes along the fitted values",
+    "residuals.fine": "`{col}`, no bend and no fan",
+    "residuals.unread": "`{col}`, not read (fewer than 20 values or fewer than 5 distinct fitted values)",
     "std_group": "{g} standard deviation {v} ({n} values)",
     "spec_lower": "lower limit {v}", "spec_upper": "upper limit {v}", "spec_from": "(from `{col}`)",
     "tukey_pair": "`{b}` minus `{a}` {diff}{interval} (adjusted {p})",
@@ -131,6 +137,11 @@ LINES = {
     "toward_value": "Your goal is to stay at a value: the test says that the groups of `{col}` differ, not which group "
                     "is further from the value. To know whether `{group}` is worse, compare the values of the groups "
                     "above with the value you want to reach.",
+    "direction_unsaid": "You did not say whether a higher or a lower value is better: the test says that the groups "
+                        "of `{col}` differ, not whether `{group}` is worse. To know it, read the values of the groups "
+                        "above with the direction that matters to you.",
+    "ranks_direction": "The rank test finds a difference on `{col}`, but the medians written above do not show which "
+                       "way it goes: the outcome does not say whether your expectation is confirmed or contradicted.",
     "pairs.discarded": "Pairs: {n} complete; {k} rows with a value missing left out of level, exploration and test.",
     "pairs.scatter": "In the scatter plot `{before}` is on the horizontal axis and `{after}` on the vertical axis: "
                      "points below the diagonal are elements whose value went down. The diagonal of no change is not "
@@ -161,6 +172,9 @@ LINES = {
     "unverified": "The measurement system has not been verified: the comparisons rest on a measure whose reliability "
                   "is unknown.",
     "no_order": "No time order was confirmed: the level is a description and nothing can be said about stability.",
+    "order_unconfirmed": "The time order is not confirmed: {cols} hold dates, but you did not confirm that they give "
+                         "the true order of the rows; the level is a description and nothing can be said about "
+                         "stability.",
     "pchart": "Control chart (p chart): samples = {label} of `{order}` ({n} samples, on average {ev} events per "
               "sample); {viol} samples outside the limits.",
     "pchart.discarded": "Samples by {label} (`{col}`) discarded: on average {ev} events per sample and {n} samples "
@@ -176,12 +190,23 @@ LINES = {
     "cchart": "c chart of `{col}` ({n} units): centre line {c} defects per unit; {k} points beyond the limits.",
     "cchart.runs": "Runs on the same side of the centre line are not read: with few defects the counts do not fall "
                    "above and below the centre with the same chance.",
-    "capability": "Capability against the specification limits ({limits}): Cpk {cpk}, Ppk {ppk}; {out} of {n} values "
-                  "outside the limits.",
+    "capability": "Capability against the specification limits ({limits}): Ppk {ppk}, computed with the overall "
+                  "standard deviation of the values; {out} of {n} values outside the limits.",
     "normal.yes": "Normality check (Anderson-Darling, 5%): the distribution is compatible with the normal model.",
     "normal.no": "Normality check (Anderson-Darling, 5%): the distribution is not compatible with the normal model: "
                  "the capability index is indicative.",
-    "stability": NOTES["stability"],
+    # stability next to the capability (02 §2: stability and capability are separate questions), from the charts
+    "stability.no_order": "Stability not verified: without a confirmed time order there is no chart over time, so the "
+                          "capability index describes these values, not a process known to be stable.",
+    "stability.no_chart": "Stability not verified: the chart over time was not possible (the reason is above), so the "
+                          "capability index describes these values, not a process known to be stable.",
+    "stability.signals": "Stability: the charts over time above show signals, so the process was not stable in the "
+                         "period of the data: the capability index describes these values and does not forecast the "
+                         "process.",
+    "stability.none": "Stability: the charts over time show no signal, so the process looks stable in the period of "
+                      "the data and the capability index describes it.",
+    "stability.partial": "Stability verified only in part: the charts over time that were possible show no signal; the "
+                         "others were not possible (the reasons are above).",
     "change": "Change during the period of the data, in your words: «{text}».",
     "unused": "Columns of the file not used: {k} ({cols}).",
     "unused.none": "Every column of the file was used.",
@@ -209,6 +234,9 @@ SUGGEST = {  # tables «Fine del lavoro» of 06 §§3-5 and 6.2
                   "comparisons; the study is not available here and must be done elsewhere.",
     "inadequate": "The measure is inadequate: verify the measurement system; if the problem concerns a part, exclude "
                   "or correct that part and start a new assessment.",
+    "order_unconfirmed": "The time order is not confirmed: if {cols} give the order of production or of measurement, "
+                         "start a new assessment and give that column the role of time order; otherwise record the "
+                         "true order.",
     "no_order": "The time order is missing: record the order of production or of measurement; without it the level is "
                 "a description and nothing can be said about stability.",
     "target_unknown": "The target is not known: agree it on the same measure and unit as the starting level; if a "
@@ -228,7 +256,8 @@ SUGGEST = {  # tables «Fine del lavoro» of 06 §§3-5 and 6.2
     "contradicted": "Your comparison is contradicted: keep the result and resume the search from the other columns or "
                     "from another hypothesis.",
     "regression": "Relation with a numeric column ({cols}): do not use the model outside the observed range or on "
-                  "another population; check shape, residuals and practical usefulness before deciding.",
+                  "another population; judge the practical use of the slope before deciding. What the residuals "
+                  "show: {residuals}.",
     "pareto": "Priority only (Pareto): it is an order of attention, not a verified cause; check first the category at "
               "the top.",
     "confounding": "{cols}: also associated with the measure; if the groups of your comparison differ in these "
@@ -346,7 +375,8 @@ INTERVIEW_FILL = (
     "indicates, never your choice; `measure_type` (`count` for a number of defects per unit) with `exposure_quote` "
     "(the words saying that every unit has the same exposure: same size, same surface, same period; or empty); "
     "`event` (for a yes/no measure, the value that counts, written as in the column); `direction` (`lower`, `higher` "
-    "or `toward` a value to reach); `magnitude` (`share` for a yes/no measure; `variability` when the person asks how "
+    "or `toward` a value to reach; `unsaid` when the person does not say which is better) with `direction_quote` (the "
+    "words from which the direction follows; the words of the effect count when they say it); `magnitude` (`share` for a yes/no measure; `variability` when the person asks how "
     "much the measure varies; `unsaid` when the person leaves it open) with `magnitude_quote` (the words that ask for "
     "the mean, the median or the variability).\n"
     "- `target`: the person's words with the target, or empty.\n"
@@ -438,7 +468,8 @@ CHOICE = {"measure_col": "Measure", "event": "Value that counts", "measure_type"
           "worse_group": "Group you expect to be worse", "other_group": "Group to compare it with",
           "expected_side": "Where you expect the measure against the reference",
           "no_defect": "Value that means no defect", "stream_col": "Column of the processes running side by side",
-          "cause_col": "Column that records your explanation"}
+          "cause_col": "Column that records your explanation", "comparison_col": "Column of your comparison",
+          "pair_before": "Column before (the same element measured again)", "pair_after": "Column after"}
 OPTION = {True: "Yes", False: "No", "lower": "Lower is better", "higher": "Higher is better",
           "toward": "Toward a value",
           "mean": "Mean", "median": "Median", "unsaid": "Not said", "variability": "Variability",
@@ -449,7 +480,24 @@ KEEP = {"long_pairs": "Before and after on different rows", "inadequate_part": "
         "change": "Change during the period of the data", "cause_text": "Your explanation",
         "solution": "Proposed solution"}  # the person's words the model put in the sheet: kept or removed in the box
 WRITE = {"effect": "Effect, in your words",
-         "population": "Process and units, in your words"}  # the items the interview left empty: written in the box
+         "population": "Process and units, in your words",  # the items the interview left empty: written in the box
+         # the items the interview read and did not keep (correction 2 of file 15): written in the box
+         "target": "Target, in your words", "cause_text": "Your explanation, in your words",
+         "solution": "Proposed solution, in your words",
+         "change": "Change during the period of the data, in your words",
+         "long_pairs": "Before and after on different rows, in your words",
+         "inadequate_part": "Part of the data where the measure is wrong, in your words",
+         "reference": "Reference value: write the number", "spec_lower": "Lower specification limit: write the number",
+         "spec_upper": "Upper specification limit: write the number"}
+NOT_READ = {  # correction 2 of file 15: what the interview read in the model's proposal and did not keep
+    "measure_col": "Measure", "direction": "Direction of improvement", "magnitude": "Magnitude that matters",
+    "target": "Target", "comparison": "Your comparison", "pairs": "Before and after columns",
+    "reference": "Reference value", "specs": "Specification limits", "order_col": "Time order column",
+    "stream_col": "Column of the processes running side by side", "no_defect": "Value that means no defect",
+    "reliability": "Reliability of the measure", "cause_text": "Your explanation",
+    "cause_col": "Column that records your explanation", "solution": "Proposed solution",
+    "change": "Change during the period of the data", "long_pairs": "Before and after on different rows",
+    "inadequate_part": "Measure inadequate for a part"}
 
 PAGE = {
     "questions": "Answer in the form below: a box for each question and a free note at the end, all optional, then "
@@ -470,6 +518,14 @@ PAGE = {
     "population.none": "Process and units: not found in your words.",
     "proposed": "Proposed, not found in your words: «{text}»",
     "not_chosen": "Not chosen yet",
+    "not_read": "{label}: proposed «{text}», not read, because it is not in your words or not valid for this file.",
+    "number": "Write a number in «{label}», or leave it empty: «Confirm columns» stays off until then.",
+    "limits_order": "The lower limit must be below the upper limit: «Confirm columns» stays off until then.",
+    "pairs_both": "Choose different columns for before and after, or neither: «Confirm columns» stays off until then.",
+    "pairs_measure": "With before and after columns the measure is the before column: choose it as the measure, or "
+                     "leave before and after empty: «Confirm columns» stays off until then.",
+    "groups_worse": "Choose also the group you expect to be worse, or leave the other group empty to compare all the "
+                    "groups: «Confirm columns» stays off until then.",
     "share": "Magnitude: the share of rows with the value that counts.",
     "comparison": "Your comparison: «{text}», on `{col}`.",
     "comparison.none": "You did not ask for a specific comparison.",
@@ -496,6 +552,9 @@ PAGE = {
     "paired": "I added to your table the column `{col}`: the values of `{source}` only in the rows where `{other}` has "
               "a value, the complete pairs.",
     "defect": "I added to your table the column `{col}`: 1 where `{source}` records a defect, 0 otherwise.",
+    "event_flag": "I added to your table the column `{col}`: 1 where `{source}` has the value that counts ({event}), 0 "
+                  "where it has another value, empty where it has no value. The starting level is the share of 1 in "
+                  "this column.",
     "stream": "I added to your table the columns {cols}: the values of `{source}` for each value of `{stream}`, empty "
               "elsewhere.",
     "pairs": "Paired measure on the same row: before `{before}`, after `{after}`.",
