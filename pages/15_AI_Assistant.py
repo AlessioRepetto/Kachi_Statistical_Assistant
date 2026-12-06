@@ -161,10 +161,9 @@ st.caption("A conversational assistant with a filter for clearly unrelated reque
            "per turn. Report, dataset preparation and downloads can also be managed in chat (removal, "
            "clearing and applying the preparation ask for confirmation with a button). Proposed analyses run only with "
            "their button.")
-st.caption("Statistical Assessment (Start Statistical Assessment): after a short interview (your first message in the "
-           "chat, then a form with the questions) and your confirmation of the column roles, the assistant runs on its "
-           "own the work of the first three DMAIC stages (Define, Measure, Analyze) and delivers it in the chat; Stop "
-           "ends it.")
+st.caption("Statistical Assessment: describe your question, complete the interview and confirm the column roles. "
+           "When the assessment can proceed, it writes to the chat for you in Measure and Analyze, runs proposed "
+           "analyses and gives you the phase summaries. Stop ends the assessment after the current exchange.")
 
 
 def _choose(choice: str, token: str) -> None:
@@ -176,15 +175,15 @@ def _project_button(action, drawn: str) -> None:
 
 
 def _submit_answers(drawn: str, keys: list[str]) -> None:
-    """«Submit answers»: the boxes' values with the state the form was drawn in, processed before the page is drawn."""
+    """Queue an explicit update with the revision of the draft that showed the button."""
     values = [st.session_state.get(key) or "" for key in keys]
     st.session_state["dmaic_auto_submitted"] = {"token": drawn, "answers": values[:-1], "note": values[-1]}
 
 
 # The chat input and a clicked button are processed before the panels so that they show the state after the request.
 # Without a DMAIC project (or after its delivery) the messages and the buttons go to the conversational mode; the
-# first message of the interview goes to the project; while the form of the questions waits, while the roles wait for
-# confirmation and during the work the input is off.
+# first message of the interview goes to the project; while Define waits for confirmation and during the work the
+# input is off.
 project_mode.check_data(st.session_state)
 project_phase = project_mode.phase(st.session_state)
 prompt = st.chat_input(
@@ -580,26 +579,76 @@ def render_results(message_index: int, artifact_ids: list[str], notes: dict[str,
             st.caption(report_line[1])
 
 
-def roles_screen(drawn: str) -> None:
-    """06 §3.1: «What I understood» with its closed choices and the table of the roles, confirmed together by one click
-    on «Confirm columns»; the counter of the possible causes and the lines that keep the confirmation off."""
+def roles_screen() -> None:
+    """Define: review the draft, any clarifications, and the complete roles together."""
     state = st.session_state
     project = state[project_screen.KEY]
+    project_mode.resume_draft(project)
+    draft = project.get("draft")
+    serial, version = project["serial"], project["draft_revision"]
+    widget_version = f"_draft{version}" if version else ""
+    st.caption(project_screen.say(state, project_texts.PAGE["define_original"]))
+    st.text(project["first"])
     chosen = {}
-    for entry in project_screen.box(state):
+    if draft is not None:
+        chosen["project_question"] = st.text_input(
+            project_screen.say(state, project_texts.PAGE["define_question"]), draft["choices"]["project_question"] or "",
+            key=f"dmaic_auto_project_question_{serial}{widget_version}")
+    choices_panel, questions_panel = st.columns([3, 2])
+    form = project_screen.form(state)
+    supplied = dict(zip((name for name, _ in form),
+                        [*project.get("answers", [""] * (len(form) - 1)), project.get("note", "")], strict=True))
+    located = project_screen.form_locations(state) if draft is not None else {}
+    values = {}
+
+    def questions(panel, location):
+        for name, label in form:
+            if name not in values and located.get(name) == location:
+                values[name] = panel.text_area(label, value=supplied[name], key=f"dmaic_auto_{name}_{serial}")
+
+    questions(questions_panel, None)
+    measure_epoch = (draft or {}).get("measure_epoch", 0)
+    associated = {"write_spec_lower": "specs", "write_reference": "reference", "comparison.none": "comparison",
+                  "comparison_col": "comparison", "write_target": "target", "worse_group": "comparison"}
+    for entry in project_screen.box(state, anchors=True) if draft is not None else ():
         if entry[0] == "line":
-            st.markdown(entry[1])
+            choices_panel.markdown(entry[1])
+            if len(entry) > 2:
+                questions(choices_panel, associated.get(entry[2], entry[2]))
             continue
+        name = entry[1]
+        revision = f"_{measure_epoch}" if measure_epoch and name in project_screen.MEASURE_FIELDS else ""
+        key = f"dmaic_auto_{name}_{serial}{revision}{widget_version}"
         if entry[0] == "text":  # an item the interview left empty, written by the person (06 §3)
-            _, name, label, current, placeholder = entry
-            chosen[name] = st.text_input(label, value=current, placeholder=placeholder,
-                                         key=f"dmaic_auto_{name}_{project['serial']}")
-            continue
-        _, name, label, options, names, current = entry
-        key = f"dmaic_auto_{name}_{project['serial']}" + (
-            f"_{options[1:]}" if name in ("event", "worse_group", "other_group") else "")
-        chosen[name] = st.selectbox(label, options, index=options.index(current) if current in options else 0,
-                                    format_func=names.get, key=key)
+            _, _, label, current, placeholder = entry
+            chosen[name] = choices_panel.text_input(label, value=current, placeholder=placeholder, key=key)
+        else:
+            _, _, label, options, names, current = entry
+            if name in ("event", "worse_group", "other_group"):
+                key += f"_{options[1:]}"
+            chosen[name] = choices_panel.selectbox(label, options, index=options.index(current) if current in options else 0,
+                                                   format_func=names.get, key=key)
+        questions(choices_panel, associated.get(name, name))
+    for location in dict.fromkeys(located.values()):
+        if location != "role_table":
+            questions(choices_panel, location)
+    questions(st, "role_table")
+    keys = [f"dmaic_auto_{name}_{serial}" for name, _ in form]
+    answers = [values[name] for name, _ in form]
+    project["clarifications"] = project_mode.new_clarifications(project, answers[:-1], answers[-1])
+
+    def update_button(drawn, pending):
+        questions_panel.button(project_screen.say(state, project_texts.PAGE["define_update"]),
+                               key=f"dmaic_auto_submit_{drawn}", on_click=_submit_answers,
+                               args=(drawn, keys), disabled=not pending or model is None)
+
+    if draft is None:  # an interview left open before the unified panel was installed
+        st.dataframe(pd.DataFrame(project_screen.table(state)).rename(
+            columns=project_screen.labels(state, project_texts.HEADER)), hide_index=True, use_container_width=True)
+        for note in project["notes"]:
+            st.warning(note)
+        update_button(project_mode.token(state), True)
+        return
     if project_screen.choose(state, chosen):
         st.rerun()  # another measure: the box is drawn again for it
     labels = project_screen.labels(state, project_texts.HEADER)
@@ -613,7 +662,7 @@ def roles_screen(drawn: str) -> None:
     edited = st.data_editor(pd.DataFrame(project_screen.table(state)), num_rows="fixed", hide_index=True,
                             use_container_width=True, column_config=config,
                             disabled=["column", "type", "distinct", "missing", "reason"],
-                            key=f"dmaic_auto_roles_{project['serial']}_{project['editor']}")
+                            key=f"dmaic_auto_roles_{serial}_{project['editor']}{widget_version}")
     if project_screen.edit(state, edited.to_dict("records")):
         st.rerun()  # a value Python put back: the table is drawn again from the draft
     for note in project.get("notes", []):
@@ -622,10 +671,22 @@ def roles_screen(drawn: str) -> None:
     st.caption(counter)
     for line in off:
         st.warning(line)
+    drawn = project_mode.token(state)
+    pending = project_mode.pending_clarifications(project)
+    update_button(drawn, pending)
+    if pending:
+        st.caption(project_screen.say(state, project_texts.PAGE["define_update_pending"]))
     # The key carries the state it was drawn in: a click drawn on another state finds no button and does nothing.
-    if st.button("Confirm columns", key=f"dmaic_auto_confirm_{drawn}", type="primary", disabled=bool(off)):
-        project_mode.confirm(state, drawn)
+    if st.button(project_screen.say(state, project_texts.PAGE["define_confirm"]),
+                 key=f"dmaic_auto_confirm_{drawn}", type="primary", disabled=bool(off) or pending):
+        project_mode.confirm(state, drawn, model, ports)
         st.rerun()
+
+
+@st.fragment
+def chain_stop_button(drawn: str) -> None:
+    # A widget in a fragment queues the click until the running full-page exchange has finished.
+    st.button("Stop", key="dmaic_auto_stop", on_click=_project_button, args=(project_mode.stop, drawn))
 
 
 def project_panel() -> None:
@@ -642,21 +703,15 @@ def project_panel() -> None:
     if phase == "interview":
         st.info("Describe in the chat what you want to improve or understand: the Statistical Assessment starts from your "
                 "first message.")
-    elif phase == "questions":
-        with st.form(key=f"dmaic_auto_form_{project['serial']}"):  # every box optional, one submission (14 B.2)
-            keys = []
-            for name, label in project_screen.form(state):
-                keys.append(f"dmaic_auto_{name}_{project['serial']}")
-                st.text_area(label, key=keys[-1])
-            st.form_submit_button("Submit answers", key=f"dmaic_auto_submit_{drawn}", type="primary",
-                                  on_click=_submit_answers, args=(drawn, keys))
-        st.dataframe(pd.DataFrame(project_screen.table(state)).rename(
-            columns=project_screen.labels(state, project_texts.HEADER)), hide_index=True, use_container_width=True)
-    elif phase == "roles":
-        roles_screen(drawn)
+    elif phase in ("questions", "roles"):
+        roles_screen()
+        drawn = project_mode.token(state)
     elif project_mode.progress(state):
         st.caption(project_mode.progress(state))
-    if phase != "work" or (project["project"].queue and not project["stop"]):
+    if phase == "work" and "chain" in project:
+        if not project["stop"]:
+            chain_stop_button(drawn)
+    elif phase != "work" or (not project["stop"] and project["project"].queue):
         st.button("Stop", key="dmaic_auto_stop", on_click=_project_button, args=(project_mode.stop, drawn))
 
 
@@ -730,9 +785,8 @@ if st.session_state["agent_messages"] and st.button("Clear conversation"):
     st.session_state.pop(project_screen.KEY, None)  # an open DMAIC project closes with the conversation
     st.rerun()
 
-# One item of the DMAIC project per page run, after the page is drawn with Stop: the item is closed into the session
-# inside the call, before any other Streamlit call, so a click during the item restarts the page after it is recorded.
+# Run the next exchange only after the page has drawn Stop.
 if project_mode.phase(st.session_state) == "work":
     with st.spinner("The Statistical Assessment is running..."):
-        project_mode.step(st.session_state, model)
+        project_mode.step(st.session_state, model, ports)
     st.rerun()

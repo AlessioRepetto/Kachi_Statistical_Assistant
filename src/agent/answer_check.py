@@ -1,6 +1,6 @@
 """The control reading of the answer (user decisions 2.9 and 2.22 of LANGUAGE_INDEPENDENCE_PLAN.md, 2026-10-27).
 
-When the answer is ready, a short structured call receives only its text and describes it with three fixed choices,
+When the answer is ready, a short structured call receives only its text and describes it with fixed choices,
 in whatever language it is written; Python applies the rules of the notes and of the coherence with the capability
 fact to these choices, without looking for words. It runs only when a rule can apply: current or new associative
 results without a designed experiment, a capability result without a control chart that shows a stable process, or a
@@ -35,6 +35,10 @@ class AnswerCheck(BaseModel):
         "how the answer itself describes the normal-curve estimate beyond a specification limit: optimistic (it "
         "underestimates the values beyond the limit), conservative (cautious, pessimistic, an overestimate, on the safe "
         "side) or not_mentioned; a claim quoted only to reject it does not count."))
+    stability: Literal["verdict", "not_assessed", "none"] = Field(default="none", description=(
+        "verdict if the answer itself says that the process is stable or unstable, in or out of statistical control, "
+        "in either direction; not_assessed if it says that stability was not or could not be assessed; none "
+        "otherwise."))
 
 
 # The application's own fixed text in place of an answer: it states the fact and nothing else.

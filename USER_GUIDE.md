@@ -550,7 +550,7 @@ For each table: its reference, number of rows, column names and provenance (grou
 
 ## Statistical Assessment
 
-The **Statistical Assessment** of the AI Assistant page (page 15) takes one question about your data and works on it by itself. After a short interview and your confirmation of the column roles, the application runs, with no further message from you, the analyses the question needs, and delivers a written review in the chat.
+The **Statistical Assessment** of the AI Assistant page (page 15) takes one question about your data and works on it by itself. After a short interview and your confirmation of the column roles, the assistant chooses and the application runs, with no further message from you, the analyses that serve the question, and delivers a written review in the chat.
 
 It follows the first three stages of the DMAIC method: **Define** (the problem and how it is measured), **Measure** (the starting level and how the measure behaves) and **Analyze** (your comparison and the possible causes). It stops there: it never tries a solution (Improve) and never sets up a control (Control); it tells you how to continue. It suits a DMAIC project as well as any question like “how is this process doing, and what is it related to?”.
 
@@ -563,10 +563,10 @@ It follows the first three stages of the DMAIC method: **Define** (the problem a
 
 1. Press **Start Statistical Assessment** under the chat.
 2. Write in the chat, in your own words and in any language, what you want to improve or understand. This first message sets the language of the whole assessment.
-3. The assistant answers with numbered questions, at most fifteen, only on what your first message does not already say: which column measures the effect; whether lower or higher is better, or a value is to be reached (kept only when your words say it, otherwise «Not said»: the test then says that the groups differ, not which is worse); mean, median, share or variability; a numeric target; the comparison you want; the true time order of the rows; units taken together; how the measure is taken and whether it was ever checked; specification limits; changes in the process during the period of the data.
-4. Under the chat a **form** has a box for each question, labelled with its number, and a free note at the end. Every box is optional: write what you know in your words and leave the rest empty. A fact written in another box or in the note counts all the same. Press **Submit answers** once. While the form is open the chat input is off; under the form you see the table of the columns with the role proposed for each.
-5. The application shows **What I understood** and the **table of the roles** (both described below). Check them, change what is wrong, then press **Confirm columns**.
-6. The work runs. The chat input stays off and a line under the chat shows “Step k of n · stage · item”. **Stop** is the only command.
+3. Define opens under the chat. Your original question stays visible. Edit the **Project question** to describe the effect you want to measure. Check **Measure**, the column roles and any limits or event value that apply to the selected measure.
+4. Answer any clarification questions you can and add a free note if needed. You can leave these boxes empty. After changing an answer or the note, press **Update the draft** and review the revised choices on the same screen.
+5. Review the editable roles table and press **Confirm columns** to start. Measure and Analyze receive the confirmed question and measure. Analyze also receives the available results for that measure, including the population used. If an observed value crosses a specification limit but no validated result gives the count, the delivery leaves the total open.
+6. The work runs. The chat input stays off and a line under the chat shows the stage and the analysis running, or that the assistant is choosing the next analyses. **Stop** is the only command.
 7. The **delivery** arrives in the chat, with the results under it. From then on the chat is the conversational assistant again: you can ask about the results, add them to the report or start a new assessment.
 
 ### What I understood
@@ -605,13 +605,15 @@ Only your first message, your answers and your note are your words, each on its 
 
 ### What the application computes
 
-The work is a list the application builds from your answers and from fixed rules for each stage. The language model never adds a calculation to it; every calculation passes the same checks as in the conversation, and nothing is asked in the middle of the work.
+After a data profile the assistant leads the work: at each step it chooses, among the analyses the application admits at that moment (a menu built from your answers, the data and fixed rules for each stage), from one to five analyses, or decides to advance, close or deliver. The stages go forward only. Nothing outside the menu runs, every calculation passes the same checks as in the conversation, and nothing is asked in the middle of the work. An analysis already done on the same data leaves the menu; a result can open new ones (the diagnostics of a regression, two periods after a change of the mean).
 
-- **Define** is closed when the effect, the process with its units and the measure are in your words. Otherwise the work stops here, before any calculation, and the delivery says what is missing.
-- **Measure**: a data profile; the starting level with its 95% interval where a method exists (mean, share, count; for the median the delivery says that the interval is not computed); the distribution of a numeric measure; with a confirmed time order, a chart over time (p chart for a yes/no measure, individuals chart, subgroup chart for units taken together, c chart for counts); with specification limits, a normality check and the capability (Ppk, computed with the overall standard deviation of the values), with what the charts over time say about the stability it needs. A measure you judge wrong stops the work after the data profile.
-- **Analyze**: your comparison — between the groups of a column, against a reference value, or before and after on the same elements — with the test the rules choose for the measure and the size of the groups, read at 5% because you decided it before seeing the data; with more than a pair of groups, the pairs that differ (Tukey). Then every possible cause, explored and tested, read at 5% divided by the number of tests (Bonferroni correction). Box plots, scatter plots, Pareto analysis of the defect types and lines over time are added where they help. For each difference the data support, the assistant writes a hypothesis on the mechanism.
+- **Define** passes when the effect, the process with its units and the measure are in your words; otherwise the work stops before any calculation and the delivery says what is missing.
+- **Measure**: a check of the data of a column; the starting level with its 95% interval where a method exists (mean, share, count; for the median the delivery says that it is not computed); the distribution of a numeric measure; with a confirmed time order, a chart over time (p chart, individuals chart, subgroup chart, c chart); with specification limits, a normality check and the capability (Ppk, with the overall standard deviation), with what the charts say about stability. A measure you judge wrong leaves only the check of the data.
+- **Analyze**: your comparison (groups of a column, a reference value, or before and after), read at 5% because you decided it before seeing the data, with the Tukey pairs for more than a pair of groups; where the problem is concentrated (a possible cause by group, Pareto, line over time); the test of a possible cause, whole or a pair of its groups; two periods; several columns together (see Limits); the diagnostics of a result. The assistant cannot deliver while your comparison can still be done.
+- The tests on possible causes, pairs and periods are read at the end at 5% divided by the number of those tests run (Bonferroni correction); a test chosen after a result on the same column and measure is **exploratory**: a finding to confirm on new data. The box plots and scatter plots of the supported differences are added at the end; for each one the assistant writes a hypothesis on the mechanism.
+- The choices have a budget (provisional: 15); the last one can only advance, close or deliver. When it ends, the work stops and the delivery says what is still open.
 
-When an item needs it, the application adds columns to your table, each announced by a line in the chat: the date, week and month of the time order column; for a yes/no measure, a 0/1 column of the value that counts (the starting level is its share of 1); the numbered subgroups; the complete pairs of a before/after measure; a 0/1 column for a defect type; a column of the measure for each process running side by side.
+When an analysis needs it, the application adds columns to your table, each announced by a line in the chat: the date, week and month of the time order; a 0/1 column of the value that counts (yes/no measure); the numbered subgroups; the complete pairs; a 0/1 column for a defect type; the measure of each parallel process; the periods before and after a change; a numeric column read by groups, as text.
 
 ### The delivery
 
@@ -619,11 +621,14 @@ In your language, always in this order:
 
 1. **Answer to your question**: the numbers, the test and why it was chosen, the outcome and the 95% interval of the difference;
 2. **Starting level and target**: the target is «to be agreed» when you gave none;
-3. **What the data say about the possible causes**: differences supported by the data, then observed but not confirmed, then the tests not possible, each with its reason;
+3. **What the data say about the possible causes**: differences supported, then observed but not confirmed, then the tests not possible with their reason; the explorations, the analyses of several columns and the diagnostics done; the possible causes not examined («not examined» is not «no effect»);
 4. **Your explanation**, with what the data say about it;
 5. **Limits** of Measure and Analyze;
 6. **How to continue**: what the method prescribes at the point reached; for a difference supported on a condition you can change, how to plan a small trial; a proposed solution stays a proposal to verify;
-7. **Columns not used and methods not available here**.
+7. **Columns not used and methods not available here**;
+8. **How the work went**: each choice of the assistant with its reason, how the work ended (answer reached, closed, budget ended) and the counts.
+
+Every analysis done has its line; your comparison is said done, impossible with the reason, or not done.
 
 If the work stopped in Define, the delivery explains **Why the work stops before the calculations** and how to continue.
 
@@ -631,7 +636,7 @@ Every result of the assessment is under the delivery with its panel and **Add to
 
 ### Stop, Reset assessment and what closes an assessment
 
-- **Stop** during the work: the running calculation ends and is kept, nothing else runs, and a partial delivery lists what was done (with its main numbers; the tests on the possible causes without an outcome) and what was not. There is no resume.
+- **Stop** during the work: the running calculation ends and is kept, nothing else runs, and a partial delivery lists what was done (with its numbers; the tests read at the threshold of the tests run) and what was not. There is no resume. The work ends the same way when the assistant's choices are refused repeatedly or the model gives no readable answer.
 - **Stop** before the work (interview, form, roles): the assessment closes with a line; no calculation was made.
 - **Reset assessment**, under every delivery and after a Stop, starts a new assessment from the first message; its language is asked again. The chat, the data, the results and the report stay.
 - If the data of the session change before the delivery, the assessment closes with a line. **Clear conversation** closes an open assessment too.
@@ -641,9 +646,10 @@ Every result of the assessment is under the delivery with its panel and **Add to
 ### Limits
 
 - One measure (or a before/after pair) and at most 30 possible causes; a column with more than ten groups is not compared.
-- Not done here: experiments (DOE), analyses of several columns together, priorities with FMEA.
+- Not done here: experiments (DOE), priorities with FMEA.
+- Several columns together, with a **provisional criterion that will change**: a multiple regression on the candidate columns the assistant chooses (numeric, or by groups up to ten). The full model when it can be estimated with its residuals and every variance inflation factor, otherwise forward selection: at each step the column with the lowest p-value enters if it is below 5% divided by the number of candidates, and the model is estimated again. The p-value of a column is that of the partial F test of all its terms (the model with and without it, on the same rows), a method of the application, not of the course material. Each column holds, does not hold, or cannot be separated from another; a column left out is not a column without effect, and two columns that count only together can stay out. It is read with its own threshold.
 - When a method the application does not have would have been needed, the delivery says so, without replacing it: measurement system study (Gage R&R), run tests on the chart over time, Multi-Vari chart, comparison of two variances, capability on transformed data, charts for rare events, shares among more than a pair of groups, comparisons of defect counts, medians among more than a pair of groups or against a reference, logistic regression.
 
 ### What the model receives
 
-The same boundary as the conversation: your messages and answers, the profile of the columns (types, distinct and missing values, distributions; never rows) and the tables of the results. Buttons stay in English; the texts the application writes are translated into your language, with column names and your words protected.
+The same boundary as the conversation: your messages and answers, the profile of the columns (types, distinct and missing values, distributions; never rows) and the tables of the results; at each choice the sheet you confirmed, the results so far, its previous choices and the menu. Buttons stay in English; the texts the application writes are translated into your language, with column names and your words protected.

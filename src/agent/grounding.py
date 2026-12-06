@@ -21,6 +21,11 @@ NUMBERS_NOTE = ("Some values in the text do not appear in the validated results:
                 "shown below.")
 NUMBERS_NOTE_NO_RESULTS = ("Some values in the text do not appear in the validated results: do not treat them as "
                            "analysis results.")
+# A judgement of stability with no control chart at all among the current results (read on the control reading).
+STABILITY_CLAIM_NOTE = ("No control chart was calculated in this session: whether the process is stable is not "
+                        "established.")
+# The notes written in English and translated with the application's texts at the end of the answer.
+ENGLISH_NOTES = ("numbers", "stability_claim")
 SUMMARY_NUMBERS_NOTE = ("Some values in the text added to the executive summary do not appear in the validated "
                         "results: check them before sharing the report.")
 
@@ -144,10 +149,14 @@ def conclusion_notes(reading: AnswerCheck | None, answer: str, entries: list[dic
     needs = conclusion_needs(entries)
     due = [kind for kind in ("causality", "stability") if kind in needs and (
         reading is None or (reading.causal_claim == "yes" if kind == "causality" else reading.capability == "verdict"))]
-    if not due:
-        return []
-    language = texts()
-    return [(kind, language[kind]) for kind in due if language[kind] not in answer and ENGLISH[kind] not in answer]
+    notes = []
+    if due:
+        language = texts()
+        notes = [(kind, language[kind]) for kind in due if language[kind] not in answer and ENGLISH[kind] not in answer]
+    if (reading is not None and reading.stability == "verdict" and STABILITY_CLAIM_NOTE not in answer
+            and not any(entry["capability_id"] in CHART_COLUMN for entry in entries)):
+        notes.append(("stability_claim", STABILITY_CLAIM_NOTE))
+    return notes
 
 
 def grounding_notes(prose: str, answer: str, *, sources: Iterable[Any], user_messages: Iterable[str], profile: Any,

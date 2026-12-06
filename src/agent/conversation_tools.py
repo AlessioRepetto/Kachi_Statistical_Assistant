@@ -407,19 +407,7 @@ def _summary_source(state: dict, data, name: str, tables):
     return entry
 
 
-def execute_batch(state: dict, data, name: str, evidence, tables, artifacts) -> dict:
-    """Reuse the full registry gates and signed finite executor; no retry/replanning.
-
-    The complete batch passes dataset, suitability and parameter validation before
-    the first calculation. Every step's signature/result is checked again. On an
-    exception or invalid result, keep only earlier validated evidence and stop.
-    """
-    state["source_table"] = None
-    if any(step.summary is not None for step in state["plan"].active_steps()):
-        source = _summary_source(state, data, name, tables)
-        if source is None:
-            return state
-        data, name = source.frame.copy(), source.ref
+def _passed_gates(state: dict, data, name: str, tables) -> bool:
     gates = (lambda: resolve_dataset_node(state, {name: data} if data is not None else {}),
              lambda: validate_dataset_for_plan_node(state, data),
              lambda: assess_suitability_node(state, data),
@@ -427,7 +415,58 @@ def execute_batch(state: dict, data, name: str, evidence, tables, artifacts) -> 
     for gate in gates:
         _merge(state, gate())
         if state.get("status") != WorkflowStatus.OK:
+            return False
+    return True
+
+
+def _set_aside(state: dict) -> bool:
+    """The steps the gates refused, each named by its issues, leave the batch when others remain: True if they did."""
+    errors = state.get("validation_errors") or []
+    active = {step.step_id for step in state["plan"].active_steps()}
+    refused = {item.get("step_id") for item in errors}
+    if not errors or not refused <= active or refused == active:
+        return False
+    for step in state["plan"].steps:
+        if step.step_id in refused:
+            step.resolution = StepResolution.NOT_APPLICABLE
+    state["refused_steps"] = [*state.get("refused_steps", []), *errors]
+    state["refused_status"] = state["status"]
+    state["status"], state["validation_errors"] = WorkflowStatus.OK, []
+    return True
+
+
+def execute_batch(state: dict, data, name: str, evidence, tables, artifacts, *, independent: bool = False) -> dict:
+    """Reuse the full registry gates and signed finite executor; no retry/replanning.
+
+    The complete batch passes dataset, suitability and parameter validation before
+    the first calculation. Every step's signature/result is checked again. On an
+    exception or invalid result, keep only earlier validated evidence and stop.
+    `independent` (the Statistical Assessment, whose calculations are not a proposal shown as one batch): a step the
+    gates refuse leaves the batch with its issues and the others run; the batch then ends with the refused status.
+    """
+    state["source_table"] = None
+    if any(step.summary is not None for step in state["plan"].active_steps()):
+        source = _summary_source(state, data, name, tables)
+        if source is None:
             return state
+        data, name = source.frame.copy(), source.ref
+    while not _passed_gates(state, data, name, tables):
+        if not (independent and _set_aside(state)):
+            return _with_refused(state)
+    _run_steps(state, data, name, evidence, tables, artifacts)
+    return _with_refused(state)
+
+
+def _with_refused(state: dict) -> dict:
+    if refused := state.pop("refused_steps", None):
+        state["validation_errors"] = [*refused, *(state.get("validation_errors") or [])]
+        if state.get("status") == WorkflowStatus.OK:
+            state["status"] = state["refused_status"]
+    state.pop("refused_status", None)
+    return state
+
+
+def _run_steps(state: dict, data, name: str, evidence, tables, artifacts) -> None:
     for _ in range(len(state["plan"].active_steps())):
         if data is not None:
             state["dataset_fingerprint"] = dataset_fingerprint(data, name)
@@ -437,4 +476,3 @@ def execute_batch(state: dict, data, name: str, evidence, tables, artifacts) -> 
         _merge(state, validate_step_result_node(state, evidence, tables, artifacts))
         if state.get("status") != WorkflowStatus.OK:
             break
-    return state

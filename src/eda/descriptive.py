@@ -108,12 +108,14 @@ def categorical_summary(df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def grouped_numeric_summary(df: pd.DataFrame, numeric_col: str, group_col: str) -> pd.DataFrame:
-    """Summarize a numeric column by groups."""
+def grouped_numeric_summary(df: pd.DataFrame, numeric_col: str, group_col: str,
+                            second_group_col: str | None = None) -> pd.DataFrame:
+    """Summarize a numeric column by groups; with a second group column, by each combination of the two."""
+    groups = [group_col] if second_group_col is None else [group_col, second_group_col]
     grouped = (
-        df[[numeric_col, group_col]]
+        df[[numeric_col, *groups]]
         .dropna()
-        .groupby(group_col)[numeric_col]
+        .groupby(groups if second_group_col is not None else group_col)[numeric_col]
         .agg(["count", "mean", "median", "std", "min", "max"])
         .reset_index()
     )

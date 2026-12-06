@@ -86,7 +86,7 @@ QUESTIONS = {"c_chart": "Which column contains the defect counts?",
 BY = {"c_chart": ("order_col",), "line_chart": ("x_col", "group_col")}
 # the columns of the table of the counts added to the result
 SHOWN_BY = {"c_chart": ("order_col",), "line_chart": ("x_col", "group_col"), "pareto_analysis": ("category_col",),
-            "grouped_numeric_summary": ("group_col",), "p_chart": ("order_col",)}
+            "grouped_numeric_summary": ("group_col", "group_col_2"), "p_chart": ("order_col",)}
 COUNT_NAME = "rows with the label"
 SHARE_NAME = "share of rows with the label"
 
@@ -115,7 +115,7 @@ def label_errors(capability_id: str, data: pd.DataFrame, arguments: dict[str, An
         if arguments.get(value) is None and QUESTIONS[capability_id]:
             return [Issue(code=IssueCode.MISSING_PARAMETER, field=value, message=QUESTIONS[capability_id])]
         return []
-    others = [arguments.get(name) for name in ("x_col", "group_col", "order_col", "category_col")]
+    others = [arguments.get(name) for name in ("x_col", "group_col", "group_col_2", "order_col", "category_col")]
     if column in others:
         return [Issue(code=IssueCode.INVALID_PARAMETER, field=LABEL_COL, message=(
             "The column of the value to count must be different from the other columns of the call."))]

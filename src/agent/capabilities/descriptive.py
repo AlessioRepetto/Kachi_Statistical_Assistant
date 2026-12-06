@@ -92,9 +92,12 @@ DESCRIPTIVE_CAPABILITIES: tuple[Capability, ...] = (
         purpose=("Summarize a numeric variable separately for each level of a group column. With a 0/1 column the mean "
                  "of each group is the share of 1s in it; with label_col and counted_label, the number and share of "
                  "rows with that label; the group column can be any column, also dates without clock times or a period column made "
-                 "by the application (calendar date, week, month), for one value per day or per period."),
+                 "by the application (calendar date, week, month), for one value per day or per period. With "
+                 "group_col_2 its rows are the combinations of two group columns."),
         dataset_required=True,
-        supported_request_examples=("Show me the mean and median of cycle_time by machine.",),
+        supported_request_examples=("Show me the mean and median of cycle_time by machine.",
+                                    "Share of late orders for each region within each month.",
+                                    "Mean waiting time by clinic and by weekday, one row per combination."),
         unsupported_request_examples=("Check whether the machines differ.",),
         limitations=(
             "It is descriptive: it does not statistically compare the groups.",
@@ -105,6 +108,10 @@ DESCRIPTIVE_CAPABILITIES: tuple[Capability, ...] = (
                                   question="Which numeric column do you want to summarize?"),
                     ParameterSpec("group_col", "column", description="Column that defines the groups.",
                                   question="Which column defines the groups?"),
+                    ParameterSpec("group_col_2", "column", required=False, nullable=True,
+                                  description=("Optional second group column, different from group_col: the table "
+                                               "then has a row for each combination of the two (a cross table). "
+                                               "Null for groups of one column.")),
                     ParameterSpec("label_col", "column", required=False, nullable=True,
                                   description=("Column whose rows with counted_label are counted (per group); 0/1, "
                                                "true/false or categories. Use it instead of numeric_col."),

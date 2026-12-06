@@ -15,6 +15,38 @@ DIRECTIONS = ("lower", "higher", "toward", "unsaid")
 SIDES = ("above", "below")
 PIECES = re.compile(r";|\.(?=\s|$)")  # a quote in pieces: split at «;» and at a sentence end
 WRITTEN = ("effect", "population")  # Define items the person writes in the box when the interview left them empty
+# File 20 §1: the closed list of the topics an answer of the interview can refer to, from the fields of the sheet, with
+# «other» for the rest; and how the answer stands (a closed choice of the model, checked by Python)
+TOPICS = ("effect", "population", "period", "measure", "event", "exposure", "direction", "magnitude", "target",
+          "comparison", "reference", "specification_limits", "order", "subgroups", "parallel_streams", "pairs",
+          "reliability", "defect_types", "explanation", "solution", "change", "possible_causes", "other")
+STATUSES = ("gives_information", "does_not_know", "says_there_is_none")
+
+
+@dataclass(frozen=True)
+class Answer:
+    """One box of the interview form (file 20 §1): its number, the question as asked, the person's answer as written
+    (empty when the box was left empty), the topics and the columns it refers to and how it stands, as Python kept them
+    from the model's links (none for an empty box or a link that failed the checks)."""
+    box: int
+    question: str
+    answer: str = ""
+    topics: tuple[str, ...] = ()
+    columns: tuple[str, ...] = ()
+    status: str = ""
+
+
+@dataclass(frozen=True)
+class Context:
+    """The interview as it happened (file 20 §1), apart from the corpus of the person's words (`Sheet.messages`): the
+    first message, every box with its question (empty ones too), the free note with its topics, and the corrections the
+    person made in the box before confirming (field, value at the interview, value confirmed)."""
+    first: str
+    answers: tuple[Answer, ...] = ()
+    note: str = ""
+    note_topics: tuple[str, ...] = ()
+    note_columns: tuple[str, ...] = ()
+    corrections: tuple[tuple[str, str, str], ...] = ()
 
 
 def person_words(text: str, messages, dropped: list | None = None) -> str:
@@ -79,6 +111,10 @@ class Sheet:
     change: str = ""  # the person's words: a change during the period of the data
     stream_col: str | None = None  # the column whose values are parallel processes (a chart each)
     stream_reason: str = ""  # the model's line of reason for it, only shown in the box
+    # the interview as it happened (file 20 §1), None in states before file 20; a record of how the sheet was filled,
+    # not part of what it says: two sheets with the same items are equal whatever their interviews
+    context: Context | None = field(default=None, compare=False)
+    project_question: str = field(default="", compare=False)
 
     lower_is_better = property(lambda self: self.direction == "lower")
 

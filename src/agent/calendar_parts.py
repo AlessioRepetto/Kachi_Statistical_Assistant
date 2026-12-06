@@ -31,7 +31,7 @@ PART_WORDS = {
 GROUP, SEQUENCE, CHART_ORDER, CHART_SUBGROUP = "group", "sequence", "chart_order", "chart_subgroup"
 _DOE = ("doe_main_effects", "doe_two_factor_interactions", "doe_linear_model", "doe_response_optimization")
 ROLES: dict[str, dict[str, str]] = {
-    "grouped_numeric_summary": {"group_col": GROUP},
+    "grouped_numeric_summary": {"group_col": GROUP, "group_col_2": GROUP},
     "two_sample_ttest": {"group_col": GROUP},
     "mann_whitney_test": {"group_col": GROUP},
     "two_proportion_test_dataset": {"group_col": GROUP},

@@ -47,24 +47,30 @@ def iqr_dataset_checks(data: pd.DataFrame) -> ValidationResult:
 
 
 def grouped_summary_checks(data: pd.DataFrame, arguments: dict[str, Any]) -> ValidationResult:
-    numeric_col, group_col = arguments["numeric_col"], arguments["group_col"]
+    numeric_col, group_col, second = arguments["numeric_col"], arguments["group_col"], arguments.get("group_col_2")
+    groups_by = [group_col] if second is None else [group_col, second]
     errors, warnings = [], []
     if numeric_col == group_col:
         errors.append(error(IssueCode.INVALID_PARAMETER, "group_col", "The group column must be different from the numeric column."))
+    elif second in (numeric_col, group_col):
+        errors.append(error(IssueCode.INVALID_PARAMETER, "group_col_2",
+                            "The second group column must be different from the numeric column and from the first group column."))
     elif not pd.api.types.is_numeric_dtype(data[numeric_col]) or pd.api.types.is_bool_dtype(data[numeric_col]):
         errors.append(error(IssueCode.WRONG_TYPE, "numeric_col", f"Column '{numeric_col}' is not numeric."))
     else:
-        used = data[[numeric_col, group_col]].dropna()
+        used = data[[numeric_col, *groups_by]].dropna()
         if used.empty:
             errors.append(error(IssueCode.INSUFFICIENT_VALID_VALUES, "numeric_col",
                                 "There are no rows with both values present."))
         else:
             if np.isinf(used[numeric_col].to_numpy(dtype=float)).any():
                 errors.append(error(IssueCode.NON_FINITE, "numeric_col", f"Column '{numeric_col}' contains infinite values."))
-            groups = used[group_col].nunique()
+            groups = len(used[groups_by].drop_duplicates())
             if groups > 50:
                 warnings.append(error(IssueCode.DATA_QUALITY, "group_col",
-                                      f"The group column has {groups} levels: the summary will be long."))
+                                      (f"The group column has {groups} levels: the summary will be long."
+                                       if second is None else
+                                       f"The two group columns have {groups} combinations: the summary will be long.")))
             excluded = len(data) - len(used)
             if excluded:
                 warnings.append(error(IssueCode.EXCLUDED_ROWS, "numeric_col",

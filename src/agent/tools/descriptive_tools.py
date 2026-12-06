@@ -134,15 +134,21 @@ def grouped_numeric_summary_tool(data: pd.DataFrame, arguments: dict[str, Any]) 
     column whose value is the label the user named (the number and the share of those rows for each group); the result also
     gives the label, its rows and the table `label_counts`.
 
+    With `group_col_2` (optional, a third different column) the table has one row for each combination of the
+    two group columns that occurs in the data, for example each line within each shift; a combination with no
+    valid row is absent from the table.
+
     It calls the existing deterministic `grouped_numeric_summary` function and
     returns count, mean, median, standard deviation, minimum and maximum per group.
     """
-    numeric_col, group_col = arguments["numeric_col"], arguments["group_col"]
-    grouped = grouped_numeric_summary(data, numeric_col, group_col)
-    used = int(data[[numeric_col, group_col]].dropna().shape[0])
+    numeric_col, group_col, second = arguments["numeric_col"], arguments["group_col"], arguments.get("group_col_2")
+    groups = [group_col] if second is None else [group_col, second]
+    grouped = grouped_numeric_summary(data, numeric_col, group_col, second)
+    used = int(data[[numeric_col, *groups]].dropna().shape[0])
     excluded = int(len(data) - used)
+    by = f"'{group_col}'" if second is None else f"'{group_col}' and '{second}'"
     interpretation = (
-        f"Statistics of '{numeric_col}' by '{group_col}': {len(grouped)} groups calculated on {used} valid rows"
+        f"Statistics of '{numeric_col}' by {by}: {len(grouped)} groups calculated on {used} valid rows"
         f" ({excluded} rows excluded because of missing values). The summary is descriptive and does not statistically compare the groups."
     )
     return AgentToolResult(

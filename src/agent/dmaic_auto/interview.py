@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import pandas as pd
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from src.agent.conversation import with_known_language
 from src.agent.conversation_actions import quoted_request
@@ -19,8 +19,8 @@ from src.agent.conversation_tools import LANGUAGE_TAG
 from src.agent.counted_label import levels
 from src.agent.data_context import prompt_profile
 from src.agent.dmaic_auto import texts as T
-from src.agent.dmaic_auto.sheet import (DIRECTIONS, MAGNITUDES, MEASURE_TYPES, RELIABILITY, ROLES, WRITTEN, Column,
-                                        Sheet, named, person_words)
+from src.agent.dmaic_auto.sheet import (DIRECTIONS, MAGNITUDES, MEASURE_TYPES, RELIABILITY, ROLES, STATUSES, TOPICS,
+                                        WRITTEN, Answer, Column, Context, Sheet, named, person_words)
 from src.agent.dmaic_auto.worklist import MAX_GROUPS, is_count
 from src.agent.llm_factory import invoke_structured
 from src.agent.manual_results import written_numbers
@@ -47,6 +47,17 @@ class Questions(BaseModel):
     language: str
     questions: list[str]
     roles: list[RoleProposal]
+
+
+class Link(BaseModel):
+    """File 20 §1: what a box of the form (its number; 0 is the free note) refers to: one or more topics of the sheet,
+    the columns of the file it concerns and how the answer stands. Used only to choose the context of each stage."""
+    model_config = ConfigDict(extra="forbid")
+
+    box: int
+    topics: list[Literal[TOPICS]]
+    columns: list[str]
+    status: Literal[STATUSES]
 
 
 class Filled(BaseModel):
@@ -95,6 +106,8 @@ class Filled(BaseModel):
     stream_col: str
     stream_reason: str
     roles: list[RoleProposal]
+    links: list[Link] = Field(default_factory=list)
+    project_question: str | None = None
 
 
 @dataclass
@@ -229,7 +242,8 @@ def value_of(data: pd.DataFrame, column: str, text: str) -> Any:
 
 
 def fill(opening: Opening, answers: list[str], note: str, data: pd.DataFrame,
-         model: Any) -> tuple[Sheet, list[str], dict[str, str]]:
+         model: Any, *, previous: Sheet | None = None, reconsider_measure: bool = False
+         ) -> tuple[Sheet, list[str], dict[str, str]]:
     """Second exchange (09 §4; 14 B.4): the answers of the form's boxes (one per question, in order) and the free
     note. The person's messages are the first message, each answer that is not empty and the note, apart: the person's
     words are looked for only there, never in the questions. The model receives each question with its answer and the
@@ -242,17 +256,100 @@ def fill(opening: Opening, answers: list[str], note: str, data: pd.DataFrame,
     messages = (opening.first, *(a for a in answers if a), *((note,) if note else ()))
     columns = [row["column"] for row in opening.table]
     payload = {"message": opening.first,
-               "answers": [{"question": q, "answer": a} for q, a in zip(opening.questions, answers)], "note": note,
+               "answers": [{"box": k, "question": q, "answer": a} for k, (q, a) in enumerate(zip(opening.questions,
+                                                                                               answers), 1)],
+               "note": note,
                "columns": [{k: row[k] for k in ("column", "type", "distinct", "missing", SHARED, "role", "modifiable",
                                                  "reading") if k in row} for row in opening.table]}
+    earlier = previous.context if previous is not None else None
+    if earlier is not None:
+        payload["changed_boxes"] = [index for index, (old, text) in enumerate(zip(earlier.answers, answers), 1)
+                                    if old.answer != text]
+        payload["note_changed"] = earlier.note != note
+        payload["previous_define"] = {"effect": previous.effect, "population": previous.population,
+                                      "measure": previous.measure_col, "project_question": previous.project_question}
     try:
         filled = _call(model, Filled, T.INTERVIEW_FILL, payload, opening.language)
     except Exception as error:  # nothing said: Define stays open
         log.append(f"sheet not available: {type(error).__name__}")
-        return Sheet(opening.language, messages, columns={c: Column("not_used") for c in columns}), log, {}
+        return Sheet(opening.language, messages, columns={c: Column("not_used") for c in columns},
+                     context=context_of(opening, answers, note, [], columns, log)), log, {}
     causes = {row["column"]: row for row in opening.table if row["role"] == "cause"}  # proposed with the questions
     sheet = checked(filled, opening.language, messages, data, columns, log, causes)
+    context = context_of(opening, answers, note, filled.links, columns, log)
+    if earlier is not None:
+        context = replace(context, answers=tuple(old if old.answer == new.answer else new
+                                                 for old, new in zip(earlier.answers, context.answers)))
+        if earlier.note == note:
+            context = replace(context, note_topics=earlier.note_topics, note_columns=earlier.note_columns)
+        if previous.measure_col and (reconsider_measure or sheet.measure_col != previous.measure_col):
+            changed = [(box.answer, box.topics, box.columns) for box in context.answers
+                       if box.box in payload["changed_boxes"]]
+            if payload["note_changed"]:
+                changed.append((note, context.note_topics, context.note_columns))
+            sheet = _current_measure_fields(filled, sheet, previous, changed)
+    sheet = replace(sheet, context=context)
     return sheet, log, not_read(filled, sheet)
+
+
+def _current_measure_fields(candidate, sheet, previous, changed):
+    """Keep earlier parameters with their Y. To move or add one, use words linked to this Y in the new inputs."""
+    measure = sheet.measure_col
+    same = measure == previous.measure_col
+
+    def linked(quote, topic):
+        if not measure or not quote:
+            return False
+        fresh = []
+        for text, topics, columns in changed:
+            explicit = named(measure, [text]) and (same or not named(previous.measure_col, [text]))
+            assigned = topic in topics and columns == (measure,)
+            if explicit or assigned:
+                fresh.append(text)
+        return bool(person_words(quote, fresh))
+
+    specs_match = (sheet.specs, sheet.spec_columns) == (previous.specs, previous.spec_columns)
+    keep_specs = (same and specs_match) or linked(candidate.spec_quote, "specification_limits")
+    keep_reference = ((same and (sheet.reference_value, sheet.expected_side) ==
+                       (previous.reference_value, previous.expected_side)) or linked(candidate.reference_quote, "reference"))
+    return replace(sheet, measure_quote=sheet.measure_quote if (
+                       same and sheet.measure_quote == previous.measure_quote or linked(sheet.measure_quote, "measure")) else "",
+                   specs=sheet.specs if keep_specs else None,
+                   spec_columns=sheet.spec_columns if keep_specs else (None, None),
+                   reference_value=sheet.reference_value if keep_reference else None,
+                   expected_side=sheet.expected_side if keep_reference else None,
+                   event=sheet.event if (same and type(sheet.event) is type(previous.event)
+                                         and sheet.event == previous.event or linked(candidate.event, "event")) else None,
+                   exposure_constant=sheet.exposure_constant and (
+                       same and previous.exposure_constant or linked(candidate.exposure_quote, "exposure")),
+                   target=sheet.target if (same and sheet.target == previous.target
+                                           or linked(candidate.target, "target")) else None)
+
+
+def context_of(opening: Opening, answers: list[str], note: str, links: list, columns: list[str],
+               log: list[str]) -> Context:
+    """File 20 §1: every box with its number and question before the empty answers are dropped, the note and the first
+    message apart, and the model's links kept only when Python finds them valid: a box that exists and is not empty
+    (0: the note, when there is one), topics of the closed list, columns of the file; a box linked twice keeps the
+    first link. A link only chooses context: the values of the work come from the confirmed sheet."""
+    kept: dict[int, Any] = {}
+    for link in links:
+        filled = link.box == 0 and note or 0 < link.box <= len(answers) and answers[link.box - 1]
+        if not filled:
+            log.append(f"link to box {link.box} discarded: no such box with an answer")
+            continue
+        if link.box in kept:
+            log.append(f"second link to box {link.box} discarded")
+            continue
+        unknown = [c for c in link.columns if c not in columns]
+        if unknown:
+            log.append(f"link to box {link.box}: columns not in the file dropped: {unknown!r}")
+        kept[link.box] = (tuple(dict.fromkeys(link.topics)), tuple(dict.fromkeys(c for c in link.columns
+                                                                                 if c in columns)), link.status)
+    boxes = tuple(Answer(k, q, a, *kept.get(k, ((), (), ""))) for k, (q, a) in enumerate(zip(opening.questions,
+                                                                                          answers), 1))
+    note_topics, note_columns, _ = kept.get(0, ((), (), ""))
+    return Context(opening.first, boxes, note, note_topics, note_columns)
 
 
 def not_read(f: Filled, sheet: Sheet) -> dict[str, str]:
@@ -442,7 +539,8 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
                  specs=specs, spec_columns=sources, no_defect=no_defect,
                  long_pairs=said("long pairs", f.long_pairs), inadequate_part=said("inadequate part",
                                                                                    f.inadequate_part),
-                 change=change, stream_col=stream, stream_reason=f.stream_reason.strip() if stream else "")
+                 change=change, stream_col=stream, stream_reason=f.stream_reason.strip() if stream else "",
+                 project_question=(f.project_question or "").strip())
 
 
 def locked(sheet: Sheet) -> set[str]:

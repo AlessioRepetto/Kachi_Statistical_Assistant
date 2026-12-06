@@ -117,6 +117,8 @@ def _column_entry(series: pd.Series, name: str, profile, overview: dict, outlier
                  distinct=int(overview["unique_values"]))
     if valid.empty:
         return entry
+    if numeric and valid.nunique() == 1:  # a constant column has no type to show its value by: limits, targets
+        entry["constant_value"] = _round(valid.iloc[0])  # numbers only: the profile never shows text of the rows
     if numeric and kind in NUMERIC_TYPES:
         entry.update(_numeric_statistics(valid, outliers.get(name), include_extremes))
     elif (include_levels and not numeric and kind in LEVEL_TYPES and not name_suggests_identifier(name)

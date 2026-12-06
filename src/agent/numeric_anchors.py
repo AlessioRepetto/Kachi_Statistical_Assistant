@@ -101,7 +101,8 @@ def collect_values(items: Iterable[Any]) -> set[float]:
 
 
 def unanchored_parameters(plan, arguments: dict[str, dict], *, user_texts: Iterable[str],
-                          shown: Iterable[Any] = (), results: Iterable[Any] = ()) -> list[Issue]:
+                          shown: Iterable[Any] = (), results: Iterable[Any] = (),
+                          confirmed: dict[str, dict[str, float]] | None = None) -> list[Issue]:
     """Issues for numeric parameters whose value the user never gave (one question per parameter)."""
     stated = set().union(*(numbers_in_text(text) for text in user_texts)) | collect_values(shown)
     validated = collect_values(results)
@@ -113,6 +114,9 @@ def unanchored_parameters(plan, arguments: dict[str, dict], *, user_texts: Itera
                 continue
             value = _numeric(arguments[step.step_id][spec.name])
             if value is None or (spec.default is not None and _same(value, float(spec.default))):
+                continue
+            declared = (confirmed or {}).get(step.step_id, {}).get(spec.name)
+            if declared is not None and _same(value, declared):
                 continue
             if _matches(value, spec.kind, stated, validated):
                 continue

@@ -4,6 +4,7 @@ import importlib
 import inspect
 import logging
 import os
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +17,10 @@ from pydantic import BaseModel, ValidationError
 SUPPORTED_PROVIDERS = {"openai", "mistral", "ollama", "ollama_cloud", "gemini"}
 ENV_PATH = Path(__file__).resolve().parents[2] / ".env"
 REQUEST_TIMEOUT_SECONDS = 120
+RETRY_STATUSES = (429, 503)  # a refusal for frequency or a temporary overload: the request was not answered
+RETRY_WAITS = (5.0, 15.0)  # seconds before each further attempt when the provider does not say how long to wait
+MAX_RETRY_WAIT = 30.0  # a longer wait asked by the provider is an exhausted quota: no further attempt
+_sleep = time.sleep  # replaced by the tests
 SchemaType = TypeVar("SchemaType", bound=BaseModel)
 
 
@@ -189,6 +194,56 @@ def _error_category(exc: Exception) -> str:
     return "unknown"
 
 
+def _status(exc: Exception) -> int | None:
+    """The HTTP status of a provider failure, from the exception, its response or its code (Gemini)."""
+    for value in (getattr(exc, "status_code", None), getattr(getattr(exc, "response", None), "status_code", None),
+                  getattr(exc, "code", None)):
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return None
+
+
+def _retry_after(exc: Exception) -> float | None:
+    """The seconds the provider asks to wait (`Retry-After`), when its response says it."""
+    headers = getattr(getattr(exc, "response", None), "headers", None)
+    if not hasattr(headers, "get"):
+        return None
+    value = headers.get("retry-after") or headers.get("Retry-After")
+    try:
+        return max(float(value), 0.0) if value is not None else None
+    except (TypeError, ValueError):  # an HTTP date or another form: the waits of the application
+        return None
+
+
+def retryable(exc: Exception) -> bool:
+    """A request the provider refused for frequency or for a temporary overload, before answering."""
+    return _status(exc) in RETRY_STATUSES or _error_category(exc) == "quota"
+
+
+def call_with_retry(call, what: str = "model call", on_retry=None):
+    """Every call to a model (structured, conversational, the choices of the assessment): a request refused for
+    frequency or temporary overload is sent again, at most `len(RETRY_WAITS)` more times, after the wait the provider
+    asks (up to `MAX_RETRY_WAIT` seconds) or the next of `RETRY_WAITS`; a longer wait asked, any other failure and any
+    answer received are never repeated. `on_retry(status, wait, attempt)` records each further attempt."""
+    for attempt in range(len(RETRY_WAITS) + 1):
+        try:
+            return call()
+        except Exception as exc:
+            if attempt == len(RETRY_WAITS) or not retryable(exc):
+                raise
+            asked = _retry_after(exc)
+            if asked is not None and asked > MAX_RETRY_WAIT:
+                raise
+            wait = RETRY_WAITS[attempt] if asked is None else asked
+            status = _status(exc)
+            logging.getLogger("sixsigma.agent").warning(
+                "Model call refused, new attempt: what=%s status=%s category=%s wait=%.1f attempt=%d", what, status,
+                _error_category(exc), wait, attempt + 2)
+            if on_retry is not None:
+                on_retry(status, wait, attempt + 2)
+            _sleep(wait)
+
+
 def _log_failure(schema: type[BaseModel], stage: str, category: str, exc: Exception) -> None:
     """Server-side diagnostic: schema, stage, category, exception type and (for schema errors) field names of the schema
     only. Never the input, the raw output, the prompt, a key or `str(exc)`."""
@@ -258,7 +313,7 @@ def invoke_structured(
         ) from exc
 
     try:
-        result = structured_model.invoke(messages)
+        result = call_with_retry(lambda: structured_model.invoke(messages), schema.__name__)
     except Exception as exc:
         category = _error_category(exc)
         _log_failure(schema, "invocation", category, exc)
