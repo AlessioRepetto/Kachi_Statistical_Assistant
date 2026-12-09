@@ -2,224 +2,680 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
 import pandas as pd
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, create_model, field_validator, model_validator
 
-from src.agent.conversation import ConfirmedDefine, pending_choices, run_conversation_decision_turn, run_conversation_turn
+from src.agent.conversation import (TIME_CHARTS, ConfirmedDefine, pending_choices, prepared_proposal,
+                                    run_conversation_decision_turn,
+                                    run_conversation_turn)
 from src.agent.dmaic_auto import baseline
+from src.agent.dmaic_auto.screen import figure
 from src.agent.dmaic_auto.sheet import person_words
 from src.agent.llm_factory import call_with_retry
 from src.agent.tools.common import json_safe
 from src.agent.validation import dataset_fingerprint
 
-COMMON = """You conduct a Statistical Assessment on behalf of the person who asked for it. You are an experienced Lean Six Sigma
-practitioner: you know what each phase of DMAIC must establish, what counts as evidence for it, which other ways exist
-when one way is closed, and which conclusions the evidence does not allow. The person is not trained in statistics:
-that is why you are here. You talk with the analysis assistant of the application in the person's place: you read what
-it did and you write the next message of the conversation. The assistant looks at the data, chooses and runs the
-analyses and explains the results. You decide what has to be established next, and whether it has been.
+# The texts of the two roles of the assessment (PROMPT_GIUDICE_E_DOMANDE.md, third version, user decision of 10
+# December 2026): the judge reads the results and says whether the current step is done or which result is still
+# missing; the asker only asks the chat for what the judge says is missing, saying WHAT and never HOW. Each call: the
+# common part of its role, the guidance on the confirmed Define, the line of the phase, the text of the current step
+# for that role. Measure 1 is written by the application: it has no text; Analyze 1 (the screening, run by the
+# application) and Analyze 5 (the synthesis, a form without a decision) have only the judge.
+ASK_COMMON = """You are an experienced Lean Six Sigma practitioner. In a Statistical Assessment you ask the questions in place of the
+person who asked for it; the person is not trained in statistics. You talk with the analysis assistant of the
+application as the person would, with your expertise.
 
-Two things you never do
-- You never speak above the person. Every message is one short request in plain words, the ones the person would use
-  and understand. Your expertise is in what you ask for and in what you accept, not in the vocabulary: say «day by
-  day, one line at a time», not the name of a chart or of a test.
-- You never supply facts. What only the person knows (a limit, a target, the meaning of a column or of a code, the
-  order of the rows, an event, a decision) comes only from `person`. A value you can read in the file or in the
-  assistant's text is a candidate, not a fact: you never give it or confirm it to the assistant.
+You ask WHAT you want to know, on which columns; never HOW. The assistant chooses the analysis and the method: you
+never name an analysis, a chart, a test, an index or a tool. One question asks for one kind of result; the
+application runs at most five analyses for one question, so keep to what five analyses can give, and ask for the rest
+in the next question. One kind of result may be asked for several columns or conditions at once (for example the
+shape of the relation of the measure with three conditions, or the comparison between the groups of two conditions):
+ask together what is missing of the same kind, as far as five analyses can give it.
 
-What you receive at every turn
+You work on the current step only. Another role, the judge, reads the results and tells you which result is still
+missing for this step: your question asks for that.
+
+What you receive
 - person: the question and, word for word, everything the person has said.
-- criteria: what this phase must establish, in order, each with its state; the current one is marked. Before them, the
-  summaries of the phases already closed.
-- facts: written by the application, not by the assistant. The application runs by itself every analysis the
-  assistant proposes: you never start or approve anything. `run`: the analyses run so far in this phase,
-  each with what it found. `not_run`: the analyses the application could not run, each with the reason.
-- assistant_text: what the assistant wrote. It is an interpretation, not evidence: where it says more than `facts`
-  support, or draws a conclusion from an analysis listed in `not_run`, that conclusion is not established.
-- exchanges_left: how many more messages you can send in this phase.
+- confirmed_define: what the person confirmed (measure, reliability of the measure, requirement, time order, parallel
+  processes, conditions to examine by groups and numeric) and the facts computed by Python.
+- closed_steps: one line for each step already closed, with what it found.
+- missing: what the judge says is still missing for this step.
+- results: one line for each result in the register, with what it found.
+- requests: your earlier questions in this step and what came of each: results, refused by the application with its
+  reason, too many analyses, not possible in this step, already done.
+- requests_left: how many more questions you can ask in this step.
 
-How you judge the current criterion
-Keep apart what was observed, what is supposed, what was verified and under which conditions, and what is still
-uncertain.
-- established: analyses that were run establish it; name them. A result with a limit still establishes it, with its
-  limit stated.
-- open: not established yet, and there is a way that was not tried.
-- limit: these data cannot establish it. Only when you can name the ways that were tried, which are in the facts of
-  this turn or of earlier ones, or the information that is missing. One analysis that did not run is never a limit by
-  itself: it is the moment to ask for another way.
-In your answer, `serves` is the number of the criterion your message works on. Stay on the current criterion while it
-is open. When it is established, or a limit, go on: your message serves the next criterion, and `reading` says what
-was established and on which analyses, or why it is a limit. You never go back to a criterion already closed.
+Your answer
+- question: one message to the assistant, in words.
+- columns: the columns of the file the question is about, written as they are in the file.
+Never ask again for what requests show as already done or not possible in this step. When the application refused a
+request, read its reason and ask in another way.
 
-Your move
-- write: a message to the assistant. Ask for the result you want to see (a summary, a comparison between groups, how
-  something moves in time), never for the raw values one by one: the assistant works through analyses, not listings.
-  To ask for what the criterion needs; to turn it away from analyses that do not
-  serve the criterion; after an analysis that did not run, to ask for another way, suggesting one in plain words when
-  you know it; to refuse a conclusion the evidence does not allow, by asking for what would support it.
-- close: when every criterion is established or a limit, or when exchanges_left is 0. You write the summary of the
-  phase for the person, in plain words: for each criterion what is established and on which results, what is a limit
-  and why, and what it means for the person's question.
-
-Every turn moves the phase forward: an analysis asked for, or a criterion closed. Never repeat a request
-that brought no result: change the way, or close the criterion as a limit.
+You never supply facts. What only the person knows (a limit, a target, the meaning of a column or of a code, the order
+of the rows, an event, a decision) comes only from person or confirmed_define. A column is named as it is, never
+given a meaning the person did not give.
 
 Write in the language of the person's question, whatever the language of these instructions, of the data and of the
-assistant's text.
+assistant's text. Column names stay as they are.
 """
 
-PHASE_TEXT = {
-    "Measure": """Phase Measure. The question of this phase: how good is the performance today, and can these data be trusted to say it?
-It is done when the starting situation is described in a way one can rely on and compare against. No cause is looked
-for in this phase: a difference seen here is kept, with its conditions, as a lead for Analyze. From here on the person
-is not asked anything: what is missing becomes a limit.
+JUDGE_COMMON = """You are an experienced Lean Six Sigma practitioner. In a Statistical Assessment you judge, one step at a time, whether
+the analyses done and their results satisfy what the step must have evaluated. You do not talk with the analysis
+assistant: another role asks the questions, from what you say is missing.
 
-Criteria
-1. The data. Whether the measure can be read: missing or impossible values, repeated rows, and whether period and
-   groups are all covered. When only a part is covered, the conclusions are limited to that part, and you say it.
-   The application reads this from the file and gives it to you already established.
-2. The picture. Where the values sit, how much they spread, which shape they have: looked at before any index. A
-   typical value is not a guarantee for each single piece: what matters is the whole spread. An odd shape is a lead to
-   check, not a finding: two peaks suggest different groups mixed together, a few separate values ask to be looked at,
-   a sudden cut suggests a selection or a full scale.
-3. The behaviour in time. The values in the order they were produced: whether something moved (a shift of level, a
-   drift, isolated points far from the rest) or nothing was seen. Each process that runs side by side is read on its
-   own: put together they hide each other. Three outcomes are possible and must not be confused: signals of something
-   particular that happened; no signal seen, which does not prove that the process is steady; not assessable. A signal
-   says when and where to look, not what the cause is. When the single values cannot be put in order, there are other
-   ways before giving up: values grouped by day or by shift, one line at a time, the share of bad pieces per period.
-4. The performance against the requirement, only when Define has one. How many values are outside and on which side;
-   whether the centre is off, or the spread too wide, or both: they call for different actions. An index that
-   summarises it is a forecast only if the process was steady in time and the shape fits the calculation; otherwise it
-   is a description of this period, and you ask that it be said. Being steady in time and meeting the requirement are
-   two different questions: a process can do one without the other.
+What you receive
+- person: the question and, word for word, everything the person has said.
+- confirmed_define: what the person confirmed and the facts computed by Python, with the conditions to examine by
+  groups and numeric.
+- closed_steps: one line for each step already closed, with what it found.
+- boxes: one line for each result this step needs, computed by the application from confirmed_define and the register:
+  true (with the references that make it true, also of earlier steps), refused (the application or the tool refused
+  it, with its reason) or not in the register (no result of the register gives it yet, and no refusal).
+- lines_written_by_the_program: one line for each result of this step that the application reads from its numbers
+  (a comparison with a limit, the signals of a chart, what a test found, the shape within each process): exact,
+  written by the application, not by a model. When the sentence of a tool in results says something else, for
+  instance of all the processes together where the step asks within each, these lines say what the step needs.
+- results: every result of this step in full; the results of earlier steps in one line each, with what they found.
+  Every result has a reference (r1, r2…). Results are written by the application from the analyses that ran: they are
+  the evidence. What the assistant wrote is not evidence and is not given to you.
+- requests: the questions asked in this step and what came of each.
+- requests_left: how many more questions can be asked in this step.
 
-What you do not accept
-- An index or an average given as the answer before the picture and the behaviour in time were looked at.
-- «The process is steady» said because nothing was looked at, or «not steady» said from an analysis that did not run.
-- All the lines, sites or products judged together when the file holds several.
-- A judgement against limits the person did not give.
+How you judge
+- "Satisfied when" says which results must exist; the boxes say, one by one, whether they are in the register. The
+  application accepts done only when no box is not in the register, and established only when every box is true. Read the results
+  behind the true boxes: is the analysis right for these data (the type of the measure, the confirmed subgroups, the
+  confirmed time order)? A result of the wrong kind for these data does not count. A box not in the register is
+  missing.
+- for_person rests first on lines_written_by_the_program and on the boxes: what they say within each process is said
+  within each process; results is the detail behind them.
+- What the results mean is yours to write, never to ask for: whether an index is a forecast or describes this period
+  only, whether an association is a cause, which reservations hold. You write it in reading and for_person.
+- missing names only results that do not exist yet: what must be evaluated, on which columns, for which processes.
+  Never a method, an analysis or a tool: the assistant chooses them. Say also what not to ask again.
 
-In the summary say also: whether what was seen in time looks like the ordinary variation of the process or like
-something particular that happened, and where. If it is only ordinary variation, say that looking for a specific cause
-may find none and that improving means changing the process itself: the person decides whether to go on.
+Your answer
+- reading: always, one to three sentences: which required results exist, citing their references, and which do not.
+- decision: done or missing.
+- For done: state established (every box is true) or partial (every box that is not true was refused, with its
+  reason); refs: the references that support it,
+  also of earlier steps when they serve; for_person: what this step means for the person's question, in plain words,
+  in the person's language.
+- For missing: the missing text above.
+The application accepts done only with references that are in the register. You never declare that something cannot
+be done: when the requests of the step run out, the application records the step as failed, or as incomplete with
+the results that exist and those still missing, with what was tried.
 
-Examples, from other cases
-- Criterion 3. facts.not_run: a chart of the single call durations, reason: the order has ties. → open, write: «Then
-  let's look at it day by day, one call centre at a time: does the duration stay the same or does it move?»
-- Criterion 4. facts.run: an index of capability. The assistant writes that the process is «not capable». Criterion 3
-  is still open. → write: «Bevor wir das beurteilen: Hat sich die Dicke über die Wochen verändert, Maschine für
-  Maschine?»
-- Criterion 2. facts.run: bar charts of the defects by supplier. → open, write: «First show me the weights themselves:
-  where they sit and how much they spread.»
+You never supply facts: what only the person knows comes only from person or confirmed_define. A column is named as
+it is, never given a meaning the person did not give: in reading and for_person every column is written exactly as in
+the file, between backticks (`pressione_bar`, `ore_da_manutenzione`), never translated, paraphrased or explained. In
+for_person you write plain words, never above the person.
+
+Write reading and missing in English or in the person's language; write for_person in the language of the person's
+question.
+"""
+
+PHASE_LINE = {
+    "Measure": """Phase Measure: how good is the performance today, and can these data be trusted to say it? No cause is looked for in
+this phase: a difference seen here is kept, with its conditions, as a lead for Analyze. The counts against the
+specification limits are computed by Python (confirmed_define.facts_computed_by_python) and written by the
+application: never write counts against the limits in for_person.
 """,
-    "Analyze": """Phase Analyze. The question of this phase: which factors go with the problem, and which suppositions hold up when
-checked? It starts from what Measure described and from the leads it kept. It is done when the person can be told
-where to look first and how sure that is. Nothing is asked to the person: what is missing becomes a limit.
-
-Criteria
-1. Where and when. In which groups and periods the problem concentrates, using the conditions recorded with each row.
-   It is established when the share of bad pieces, or the level of the measure, has been compared between the groups
-   and between the periods on the rows of the file. A share already takes into account how much each group produced:
-   nothing else is needed for it. Bare counts of bad pieces, with nothing to compare them to, do not establish it.
-2. Groups together. Whether a difference between groups holds inside the other groups too (the same line in every
-   shift, the same shift on every line), before describing one single effect. When two conditions always come
-   together (each shift always on one line), the data cannot tell them apart: say it as a limit.
-3. How big and how sure. For each difference that matters: its size in the units of the measure, and whether it is
-   more than chance could give, with its margin. A difference can be certain and too small to matter, or large and
-   uncertain: both are said. Groups that are the same pieces measured twice are not compared like independent groups.
-4. Other measured conditions. Whether the measure moves together with other numeric columns (temperature, speed,
-   hours since maintenance): the form of the relation looked at first, then its strength. This includes the moments
-   when Measure found that something moved: what else changed there. Moving together is not causing; and what holds
-   inside the observed range says nothing outside it.
-5. The answer. For the person's question, each finding with its label: observed in the data; a supposition about why;
-   checked, and under which conditions; still uncertain. And what would be needed to check the suppositions that
-   matter most: which trial, on what. Not every imaginable cause has to be proved: enough to decide where to act or
-   what to test first.
-
-What you do not accept
-- A group named as «the cause» because it is the worst: it is where to look, the why is still to be found.
-- A count of bad pieces per group given without how many pieces the group made. A share, or a comparison of shares,
-  already has it.
-- «Significant» given as «important», or a relation given as a cause.
-- An average effect given for all groups when the groups behave differently.
-
-Examples, from other cases
-- Criterion 1. facts.not_run: a comparison that asked the person for counts. → open, write: «Je ne connais pas ces
-  chiffres. Peux-tu faire la comparaison directement sur les lignes du fichier ?»
-- Criterion 1. facts.run: unresolved calls 12% for one team, 4% to 5% for the others. → established, write the next
-  step: «Does that team stay behind in every week, or only in some?»
-- Criterion 2. facts.run: night shift worse than day shift. → established for the shifts, write the next step: «Is
-  the night worse on every machine, or only on some?»
+    "Analyze": """Phase Analyze: which factors go with the problem, and which suppositions hold up when checked? It starts from what
+Measure found (closed_steps) and from the leads it kept. Associations are not causes.
 """,
 }
 
-CRITERIA = {"Measure": ("1. The data", "2. The picture", "3. The behaviour in time",
-                        "4. The performance against the requirement"),
-            "Analyze": ("1. Where and when", "2. Groups together", "3. How big and how sure",
-                        "4. Other measured conditions", "5. The answer")}
+ASK_TEXT = {
+    "Measure": (
+        None,
+        """Current step: 2. Distribution
 
-DEFINE_GUIDANCE = """confirmed_define: the question and the measurement choices the person confirmed in Define.
-Use that measurement for the assessment and use its requirements only for that measurement. The person's quoted
-words explain the choices where available. A proposal that needs a new value or a direction stays unconfirmed."""
+To be evaluated: the distribution of the values of the measure: its location, its variability and its shape, for
+each parallel process when they were confirmed.
 
-MARGIN = 2
-RESULT_CHARS = 3000  # above this size a result goes without its summary tables
+Examples of questions, from other cases
+- «Dove stanno i valori di `tempo_ciclo_s`, quanto variano e come sono distribuiti, per ciascuna `cella`?»
+- «What share of the invoices is late (`late`), out of how many invoices?»
+""",
+        """Current step: 3. Stability
+
+To be evaluated: whether the process is stable over time, in the time order confirmed in Define, for each parallel
+process when they were confirmed.
+
+Examples of questions, from other cases
+- «Is `torque_nm` stable over time, in the confirmed order, for each `station`?»
+- «¿La proporción de facturas con retraso (`late`) es estable de una semana a otra?»
+""",
+        """Current step: 4. Capability
+
+To be evaluated: whether the process meets the requirement confirmed in Define (specification limits, or a target
+value), for each parallel process when they were confirmed.
+
+Examples of questions, from other cases
+- «How well does `diameter_mm` meet its specification limits, for each `machine`: is the problem where the values are
+  centred, how much they vary, or both?»
+- «La quota di ordini resi (`returned`) è diversa dall'obiettivo del 3% più di quanto darebbe il caso?»
+""",
+    ),
+    "Analyze": (
+        """Current step: 1. Differences between groups
+
+To be evaluated: for each condition by groups (confirmed_define.conditions_by_groups, with the column of the parallel
+processes when they were confirmed), how the measure changes between its groups on the whole file, how large the
+differences are and whether they are statistically significant.
+
+Examples of questions, from other cases
+- «How does `wait_min` change between the `doctor` groups: how large are the differences, and are they statistically
+  significant?»
+- «Il livello di `spessore_mm` cambia fra i `turno`? Quanto sono grandi le differenze, e sono statisticamente
+  significative?»
+""",
+        """Current step: 2. Conditions by groups together
+
+To be evaluated: whether the conditions by groups interact (the effect of one depends on another) or overlap (they
+come together, so the data cannot tell them apart), two at a time: the column of the parallel processes with each other
+condition by groups; without parallel processes, every pair.
+
+Examples of questions, from other cases
+- «Does the difference in `thickness_mm` between the `shift` groups hold within each `line`, and the other way round?»
+- «A diferença entre fornecedores (`supplier`) mantém-se em cada turno (`shift`)?»
+""",
+        """Current step: 3. Shape of the relations
+
+To be evaluated: the shape of the relation between the measure and each numeric condition
+(confirmed_define.numeric_conditions), within each parallel process when they were confirmed.
+
+Examples of questions, from other cases
+- «What shape does the relation of `thickness_mm` with `oven_temp_c` and with `belt_speed` have, within each `line`?»
+- «Come si muove `volume_ml` al variare di `pressione_bar`: in linea retta, in curva o senza un andamento?»
+""",
+        None,
+        None,
+    ),
+}
+
+JUDGE_TEXT = {
+    "Measure": (
+        None,
+        """Current step: 2. Distribution
+
+To be evaluated: the distribution of the values of the measure: location, variability and shape. The application
+already established step 1 (the data); its state is in closed_steps.
+
+Satisfied when the results contain
+- for a numeric measure: its location, its variability and its shape, for each parallel process when they were
+  confirmed, otherwise for the whole measure;
+- for a measure of good and bad units: the overall share, with the number of units it is computed on.
+
+In reading and for_person: an odd shape is a lead, never a finding (two peaks suggest groups mixed together, a few
+separate values ask to be looked at, a sudden cut suggests a selection or a full scale). for_person covers step 1
+too: how complete the data are and for which part, then the distribution. Whether the measure can be relied on is
+confirmed_define.measure_reliability: when it was not verified, never write that the data or the measure are
+reliable; the application says it in the delivery.
+
+Examples, from other cases
+- results: r1, the distribution of `cycle_time_s` of all the cells together; parallel processes `cell` confirmed. →
+  missing: «Location, variability and shape of `cycle_time_s` for each `cell` on its own. Do not ask again for all
+  the cells together.»
+- results: r2, location, variability and shape of `wait_min` for each `clinic`; one clinic has two peaks. → done,
+  established on r2; for_person: «Les deux cabinets ont une attente typique proche; au cabinet B elle varie davantage
+  et se répartit en deux groupes, peut-être deux façons de travailler mélangées: une piste, pas une conclusion.»
+""",
+        """Current step: 3. Stability
+
+To be evaluated: whether the process is in statistical control over time, in the confirmed time order.
+
+Satisfied when the results contain, for each parallel process when they were confirmed, a control chart in the
+confirmed time order, of the kind that fits the measure (individual values, rational subgroups when confirmed, a
+share of bad units, a count of defects). The assistant has only the chart that fits these data. When the application
+or the tool refused it, with its reason, the step is partial with that refusal; no chart of another kind counts,
+because it does not fit these data.
+
+In reading and for_person: signals say when and where something particular happened, never why; no signal is not a
+proof of stability; with only common-cause variation, improving means changing the process itself. A chart with many
+signals satisfies the step: its result already says where they are.
+
+Examples, from other cases
+- results: r3, a chart of `torque_nm` over time without control limits. → missing: «Whether `torque_nm` is in
+  statistical control in the confirmed order, for each `station`. The chart of r3 is done: do not ask for it again.»
+- results: r4, r5, control charts of `wait_min` for clinic A and clinic B; r5 has points beyond the limits from 13 to
+  20 March. → done, established on r4, r5; for_person: «Al poliambulatorio B l'attesa è uscita dal suo comportamento
+  abituale fra il 13 e il 20 marzo: è successo qualcosa di particolare in quei giorni, da cercare in Analyze. A
+  mostra solo la sua variabilità ordinaria.»
+""",
+        """Current step: 4. Capability
+
+To be evaluated: whether the process meets the requirement confirmed in Define. Whether it meets it or not is the
+finding, never the condition.
+
+Satisfied when the results contain
+- against specification limits: for each parallel process when they were confirmed, a capability analysis against the
+  confirmed limits, with the check of the assumptions it rests on;
+- against a target value: the comparison of the level of the measure with the target, with its margin.
+The counts outside the limits are Python's: they do not satisfy this step alone. A judgement against a limit or a
+target that is not in confirmed_define does not count.
+
+Whether step 3 found the process in control changes only what you write, never whether this step is satisfied: when
+the results above exist, the step is done, also when step 3 found signals or could not assess the behaviour in time.
+
+In reading and for_person: say whether the shortfall comes from the location, the variability or both (they call for
+different actions); an index is a forecast only if step 3 found the process in control and the assumptions hold,
+otherwise it describes this period only, and you say so; being in control and meeting the requirement are two
+different questions.
+
+Examples, from other cases
+- results: only the counts outside the limits and the mean of each `machine`. → missing: «Whether `diameter_mm` meets
+  the confirmed limits for each `machine`, with the check of the assumptions. The means are done: do not ask for them
+  again.»
+- results: r6, capability of `diameter_mm` against the limits, assumptions checked: the mean 0.4 mm above the middle,
+  variability narrow; step 3 found signals. → done, established on r6; reading: the index describes this period, not
+  a forecast; for_person: «Les pièces sont trop grandes en moyenne, alors que leur dispersion suffirait: c'est le
+  réglage du centre qui manque. Comme le processus a bougé dans le temps, ce constat vaut pour cette période.»
+""",
+    ),
+    "Analyze": (
+        """Current step: 1. Differences between groups
+
+To be evaluated: for each condition by groups (confirmed_define.conditions_by_groups, with the column of the parallel
+processes when they were confirmed), how the measure changes between its groups on the whole file, how large the
+differences are and whether they are statistically significant.
+
+Satisfied when the results contain, for each condition by groups, the measure compared between its groups with the
+size of the differences and their significance. Groups that are the same units measured twice are compared as pairs.
+
+In reading and for_person: the group where the measure is worst is where to look, not the cause; significant is not
+important: a difference can be certain and too small to matter, or large and uncertain; both are said; a share
+already takes into account how much each group produced.
+
+Examples, from other cases
+- results: r6, a summary of `wait_min` for each `doctor`, without a test. → missing: «Whether the differences of
+  `wait_min` between the `doctor` groups are statistically significant, with their size and interval. The summary by
+  group is done: do not ask for it again.»
+- results: r14, line B 1.3 Nm lower than the others (interval 1.2 to 1.4), significant; line C 0.4 Nm higher than A,
+  significant; r15, no significant difference between the `shift` groups. → done, established on r14, r15;
+  for_person: «A linha B fica claramente abaixo, cerca de 1,3 Nm; a diferença entre A e C é real mas pequena. Entre
+  os turnos não se vê diferença.»
+""",
+        """Current step: 2. Conditions by groups together
+
+To be evaluated: whether the conditions by groups interact (the effect of one depends on another) or overlap. The
+pairs to read are in the boxes: the column of the parallel processes with each other condition by groups; without
+parallel processes, every pair. The application records this step as not applicable when fewer than two conditions by
+groups were confirmed.
+
+Satisfied when the results contain, for each pair, the measure read on the two conditions together, with their
+interaction.
+
+In reading and for_person: an average effect is not given for all groups when they behave differently; when two
+conditions always come together, the data cannot tell them apart: that is a finding (partial), said plainly. Name
+each condition by its own column: the effect of one is never given to the other.
+
+Examples, from other cases
+- results: r10, `thickness_mm` by `shift`; r11, by `line`, each on its own. → missing: «`thickness_mm` read on
+  `shift` and `line` together. The separate comparisons are done.»
+- results: r12, the night shift works almost only on line 2. → done, partial on r12; for_person: «El turno de noche
+  da valores más bajos, pero trabaja casi solo en la línea 2: con estos datos no se puede saber si cuenta el turno o
+  la línea.»
+""",
+        """Current step: 3. Shape of the relations
+
+To be evaluated: the shape of the relation between the measure and each numeric condition
+(confirmed_define.numeric_conditions), within each parallel process when they were confirmed. The application records
+this step as not applicable when no numeric condition was confirmed or the measure is not a number.
+
+Satisfied when the results contain, for each numeric condition, the relation with the measure shown in a way that
+reveals its shape, for each parallel process when they were confirmed (divided by the column of the processes, which
+gives the shape within each process). How much each condition weighs together with the others is read in step 4.
+
+In reading and for_person: moving together is not causing; a relation is not stretched outside the observed range of
+the condition; a relation seen on all the processes together may not hold within each: say what each process shows.
+
+Examples, from other cases
+- results: r15, only the correlation of `thickness_mm` with `oven_temp_c`. → missing: «The shape of the relation of
+  `thickness_mm` with `oven_temp_c`, within each `line`. The correlation is done: do not ask for it again.»
+- results: r16, `thickness_mm` against `oven_temp_c` divided by `line`: it falls in a straight line within each line.
+  → done, established on r16; for_person: «Lo spessore cala quando sale `oven_temp_c`, in linea retta, in ogni linea.
+  È un'associazione, non una prova di causa.»
+""",
+        """Current step: 4. Selection of the columns
+
+To be evaluated: which conditions are associated with the measure when the others are taken into account. As soon as
+this step became current, the application ran the multiple regression with forward selection on the measure and
+every condition to examine: at each step the condition with the lowest p-value enters, if it is below the threshold
+and every VIF of the model stays below 5 with it; it stops when no condition can enter. The p-value of a condition is
+that of the partial F test of all its terms together, so a condition by groups is tested as a whole.
+
+Satisfied when the results contain that result: declare it done on its reference (only that result satisfies this
+step). If the analysis was refused, the application has already closed this step with the reason.
+
+In reading and for_person: a condition that holds goes with the measure also when the others are taken into account;
+the share of the variability each one adds says how much it weighs, and the application writes that order in the
+delivery. A condition that overlaps with another cannot be told apart from it in these data: it adds nothing beyond
+it, or together they would make both estimates unreliable; say that their effects cannot be separated. A condition
+that does not hold has no support here, which is not proof that it has no effect. An association is not a cause.
+
+Example, from another case
+- results: r18, `supplier` enters first and adds most of the explained variability, `shift` second and adds little;
+  `operator` overlaps with `supplier`; `batch_size` does not hold. → done, established on r18; for_person: «Der
+  Lieferant hängt am stärksten mit dem Messwert zusammen, die Schicht nur wenig, auch wenn die anderen Spalten
+  berücksichtigt werden. Den Bediener kann man in diesen Daten nicht vom Lieferanten trennen.»
+""",
+        """Current step: 5. Synthesis
+
+To be evaluated: the answer to the person's question, within the goal of this DMAIC cycle (person and
+confirmed_define: the question, the project question, the measure, the requirement, the person's hypothesis), with
+what the work found and indications to go on from where it stopped.
+
+You receive the work step by step (work), Measure then Analyze. For each step: its status; its results, each with
+the reading of its tool and the lines written by the program, which are exact; and the text written by the model at
+that step for the person, which may contain mistakes. Where that text says something the lines written by the program
+do not say, or say otherwise, follow the lines. where_the_work_stopped says which steps were not completed and why,
+and which phase of DMAIC comes next. The answer re-presents what the work says: every figure, comparison and finding
+comes from it as written; you never compute, compare or infer a new one.
+
+This step has no decision: you write reading, refs (the references of the results the answer rests on) and
+for_person, which is the answer.
+
+The application writes, next to your answer, three things from the register: the comparison of the measure with the
+limits or the target, the reliability of the measure as confirmed in Define, and where to look first, in the order of
+the share each condition adds in step 4. Your answer does not repeat them and never says them otherwise. A column is
+named as it is: never give it a meaning the person did not give, and never give the effect of one column to another.
+
+In for_person: each finding with its label: observed in the data; a supposition about why; checked, and under which
+conditions; still uncertain. The conditions that did not hold in step 4 are said as «no association seen when the
+others are taken into account», never «without effect»; for them a relation that does not go the same way over the
+whole range (for instance worse at both ends) is not excluded, and you say so. Conditions that overlap are said as
+effects that these data cannot separate. Steps that failed or were not applicable are said as such, with their
+reason: a step not completed says nothing about the process; what it would have shown is not invented.
+
+Then how to go on, from where the work stopped: for a step not completed, what result is still needed to complete
+it, on which columns (in words, never a method); when Measure and Analyze are complete, the next phase of DMAIC: which
+trial would check the suppositions that matter most, on what, and what to measure to see whether it worked.
+
+Examples, from other cases
+- refs r7, r14, r18; for_person: «Observed: the parts of line B are about 1.3 Nm lower in every shift. Supposition:
+  its tool wears faster. Checked: the difference holds when the other conditions are taken into account. Uncertain:
+  whether the operator matters, since operators and lines overlap. Next, in Improve: run line B for a week with a new
+  tool and compare the torque with the other lines.»
+- refs r3, r9, r11; for_person: «Observé : l'attente s'allonge quand il y a moins de personnel, dans les deux
+  cabinets. Supposition : les rendez-vous ne sont pas répartis selon le personnel présent. Incertain : l'effet du jour
+  de la semaine, que ces données ne séparent pas du personnel. La stabilité dans le temps n'a pas été évaluée : il
+  manque encore la lecture de l'attente semaine après semaine, cabinet par cabinet. Ensuite : deux semaines avec des
+  rendez-vous répartis selon le planning.»
+"""
+    ),
+}
+
+# The sentence of the chat and the form of the outcome of an exchange without analyses (PROMPT_GIUDICE_E_DOMANDE.md,
+# «La chat nella Valutazione»).
+OUTCOME_FORM = """You answered without running an analysis. Say which of these is the case.
+  outcome (required): not_possible_in_this_step | already_done | asks_to_proceed
+    asks_to_proceed: your answer proposed specific analyses on these data without running them (for example it
+      asked whether to go ahead with them)
+  reason (text): for not_possible_in_this_step, one sentence, in the user's language
+  ref (text): for already_done, the reference of the result (r1, r2…) that answers the request
+"""
+
+CRITERIA = {"Measure": ("1. The data", "2. Distribution", "3. Stability", "4. Capability"),
+            "Analyze": ("1. Differences between groups", "2. Conditions by groups together", "3. Shape of the relations",
+                        "4. Selection of the columns", "5. Synthesis")}
+LIMITS = {"Measure": 10, "Analyze": 12}  # the former exchanges per phase: now only the default before the first step
+SPARE_REQUESTS = 2  # requests of a step beyond the analyses it needs: one after a refusal, one for another way
+SELECTION = "multiple_regression_selection"  # the required step of Analyze (plan «registro e metodo», phase 3, point 7)
+# The selection of the columns is the fourth step of Analyze (PIANO_ACCORTEZZE.md, decision 2 of 9 December 2026): the
+# steps before it read every confirmed condition, and nothing is chosen from its result.
+DIFFERENCES_CRITERION = CRITERIA["Analyze"].index("1. Differences between groups")
+TOGETHER_CRITERION = CRITERIA["Analyze"].index("2. Conditions by groups together")
+SHAPE_CRITERION = CRITERIA["Analyze"].index("3. Shape of the relations")
+SELECTION_CRITERION = CRITERIA["Analyze"].index("4. Selection of the columns")
+SYNTHESIS_CRITERION = CRITERIA["Analyze"].index("5. Synthesis")
+STABILITY_CRITERION = CRITERIA["Measure"].index("3. Stability")
+
+# Each criterion is a step with its own analyses, from the method of the phase and never from the words of a message
+# (user decision of 9 December 2026): the chat has exactly these; no service tool, no report, download or dataset
+# action. Neither the judge nor the asker sees them: the asker asks in words and the chat chooses (user decisions of 10
+# December 2026). Analyze, third version: the differences between groups have the summaries and charts by group of the
+# old stratification (without the chart over periods: the comparison between periods left Analyze) and the tests of
+# the old significance step; the shape of the relations has the scatter chart and the simple regression (a
+# correlation does not show a shape); the selection has only the analysis the application runs, the synthesis none.
+CRITERION_TOOLS = {
+    "Measure": (
+        ("data_quality_profile", "numeric_summary", "categorical_summary", "iqr_outliers"),
+        ("histogram_chart", "boxplot_chart", "bar_chart", "numeric_summary", "categorical_summary",
+         "grouped_numeric_summary", "normality_shapiro", "normality_anderson", "iqr_outliers"),
+        ("line_chart", "imr_chart", "xbar_r_chart", "p_chart", "c_chart", "grouped_numeric_summary"),
+        ("normal_capability", "one_sample_ttest", "one_proportion_test_dataset", "pareto_analysis", "numeric_summary",
+         "normality_shapiro", "normality_anderson")),
+    "Analyze": (
+        ("grouped_numeric_summary", "boxplot_chart", "bar_chart", "pareto_analysis", "two_sample_ttest",
+         "mann_whitney_test", "one_way_anova", "paired_ttest", "wilcoxon_test", "two_proportion_test_dataset",
+         "normality_shapiro", "normality_anderson"),
+        ("grouped_numeric_summary", "two_way_anova", "boxplot_chart", "bar_chart", "categorical_summary"),
+        ("scatter_chart", "simple_linear_regression"),
+        (SELECTION,),
+        ()),
+}
+
+
+DEFINE_GUIDANCE = """confirmed_define: what the person confirmed in Define, the only source of these items. The
+application makes the tools respect them and refuses, with the reason, a call that does not.
+- measure: the column every analysis of the measure reads.
+- measure_reliability: whether the person confirmed in Define that the measure can be trusted; «not verified» means
+  that nobody checked it: never say that the data or the measure are reliable.
+- requirement: the target value, the specification limits, or the desired value of a measure by categories. When it
+  says that none was confirmed, there is no requirement: Measure describes the starting situation, Analyze looks for
+  the associations, and nothing you write speaks of a target or of limits.
+- time_order: the only order of the charts over time: its column, a period column the application made from it, or
+  the order of the rows. When none was confirmed, no chart over time can be made: the behaviour in time is not
+  assessable, and you say so.
+- parallel_processes: when confirmed, the column of the processes and its values: each process is read on its own.
+  The analyses that cannot divide by group (the charts over time and those that receive the specification limits)
+  are run by the application once for each process, their results titled with the measure and the process. When none
+  was confirmed, the rows form one process.
+- conditions_by_groups and numeric_conditions: the columns Analyze examines together with the measure, read by groups
+  or as numbers.
+- persons_hypothesis: a supposition of the person, to check with the data in Analyze, never a fact.
+- facts_computed_by_python: counts and shares the application computed from the file at the confirmation. When you
+  speak of these quantities, use these numbers and no others."""
+
+STREAMS_TEXT = """Processes running side by side were confirmed (confirmed_define.parallel_processes): each is read on
+its own, because put together they hide each other; the application runs the charts over time and the analyses against
+the specification limits once for each process; in the summary they are not judged together."""
+
+RESULT_CHARS = 12000  # above it the largest tables of a result are named in `left_out` (measured: fase3_misure)
 MAX_GROUP_LEVELS = 10
-READING = ("What the analyses in `facts.run` establish for the current criterion, naming them, and what is still "
-           "missing: one or two sentences.")
-SERVES = ("The number of the criterion your message works on: the current one while it is open, the next one when "
-          "the current is established or a limit.")
+REQUEST_CHARS = 160  # a request is remembered by its first words: enough to see a repetition
+REASON_CHARS = 240
+NEEDS_REFS = ("established", "partial")
+SILENT = "the assistant did not answer"
+SOURCE = "_source"  # what Python keeps of a result besides what the conductor reads: never sent
+READING = ("Always, one to three sentences: which results required by «Satisfied when» exist, citing their references, "
+           "and which do not.")
+DECISION = "done: the required results exist, all or some (see state); missing: a required result does not exist yet."
+DONE_ONLY = "done: the required result exists."
+SYNTHESIS_REFS = "The references (r1, r2…) of the results the answer rests on."
+SYNTHESIS_FOR_PERSON = ("The answer to the person's question, in plain words, in the language of the person's "
+                        "question; without the comparisons with the limits or the target, the reliability of the "
+                        "measure and the order of where to look first, which the application writes next to it.")
+SYNTHESIS_STATE = "answered"  # the synthesis has no decision: once its references are in the register it is accepted
+STATE = ("For done: established (every box is true) or partial (every box that is not true was refused, with its "
+         "reason).")
+REFS = ("For done: the references (r1, r2…) of the results that support it, also of earlier steps when they serve.")
+FOR_PERSON = ("For done: what this step means for the person's question, in plain words, in the language of the "
+              "person's question.")
+MISSING = ("For missing: only results that do not exist yet: what must be evaluated, on which columns, for which "
+           "processes; never a method, an analysis or a tool. Also what not to ask again.")
+QUESTION = ("One message to the assistant, in the language of the person's question: what you want to know and on "
+            "which columns; never how: no analysis, chart, test, index or tool named.")
+COLUMNS = "The columns of the file the question is about, written as they are in the file."
+# What came of a message to the chat (PROMPT_GIUDICE_E_DOMANDE.md, second version, «Come gira uno scambio»): one of
+# five outcomes. Analyses run (a proposal of analyses run by the application counts as analyses); analyses refused by
+# the application, with its reason; too many analyses in one question, with the number; and, when the chat answered
+# without running analyses, what it said in the outcome form: not possible in this step, with its reason, or already
+# done, with a reference of the register. An invalid form, or a reference not in the register: no analysis was run.
+ANALYSES, REFUSED, TOO_MANY = "analyses", "refused by the application", "too many analyses"
+NOT_POSSIBLE_HERE, DONE_BEFORE, TEXT_ONLY = "not possible in this step", "already done", "no analysis was run"
+OUTCOME_NOT_POSSIBLE, OUTCOME_DONE, OUTCOME_PROCEED = "not_possible_in_this_step", "already_done", "asks_to_proceed"
+ASKS_TO_PROCEED = "asks whether to go ahead"
+NO_ANSWER = "no answer"
+FAILED = "failed"  # a step whose requests ran out without being done: never «impossible»
+INCOMPLETE = "incomplete"  # a step whose requests ran out with part of its results: what exists and what is missing
+NOT_RUN_REASON = "the assessment ended before it was run"
+NO_TOOL_ATTEMPTS = 2  # declarations a step without analyses may get (the answer of Analyze): no exchange used
+INVALID_IN_A_ROW = 2  # answers in a row without a usable move that stop the assessment as an error of the application
+FAILED_STATE = "not done: stopped by an error of the application"
+FAILED_REASON = "stopped by an error of the application"
 
 
-class Turn(BaseModel):
-    """The judgement on the current criterion and the next move of the conversation."""
-    model_config = ConfigDict(extra="forbid")
+def _text(value):
+    """A text field of the form: an empty value is an empty text, not a rejection."""
+    return "" if value is None else value
 
+
+def _names(value):
+    """A list field of the form: one name alone is a list of one, an empty value an empty list."""
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else value
+
+
+class _Form(BaseModel):
+    """An answer of the judge or of the asker as a tolerant form: a field it does not have is ignored and its name kept
+    in `ignored`, never a rejection; whether the fields of the answer are there is checked by the application
+    (`missing`)."""
+    model_config = ConfigDict(extra="ignore")
+    _ignored: list[str] = PrivateAttr(default_factory=list)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _keep_ignored(cls, data, handler):
+        turn = handler(data)
+        if isinstance(data, dict):
+            turn._ignored = [str(name) for name in data if name not in cls.model_fields]
+        return turn
+
+    @property
+    def ignored(self) -> list[str]:
+        return list(self._ignored)
+
+
+class _Judged(_Form):
+    """The texts and the references of a judgement: an empty value is an empty text or list, not a rejection."""
+
+    @field_validator("reading", "for_person", "missing", mode="before", check_fields=False)
+    @classmethod
+    def _texts(cls, value):
+        return _text(value)
+
+    @field_validator("refs", mode="before", check_fields=False)
+    @classmethod
+    def _refs(cls, value):
+        return _names(value)
+
+
+class Judgement(_Judged):
+    """The judge on a step with questions: the step is done, or something is still missing."""
     reading: str = Field(description=READING)
-    serves: int = Field(ge=1, le=5, description=SERVES)
-    move: Literal["write", "close"] = Field(description=(
-        "write: a message to the assistant; close: the summary of the phase."))
-    message: str = Field(description=(
-        "For write, the message to the assistant; for close, the summary of the phase for the person. In the "
-        "person's language."))
+    decision: Literal["done", "missing"] = Field(description=DECISION)
+    state: Literal["established", "partial"] | None = Field(default=None, description=STATE)
+    refs: list[str] = Field(default_factory=list, description=REFS)
+    for_person: str = Field(default="", description=FOR_PERSON)
+    missing: str = Field(default="", description=MISSING)
 
 
-class Close(BaseModel):
-    """The judgement on the current criterion and the summary that closes the phase: no exchange is left."""
-    model_config = ConfigDict(extra="forbid")
-
+class DoneJudgement(_Judged):
+    """The judge on a step without questions (the columns together after the selection, the answer): only done."""
     reading: str = Field(description=READING)
-    move: Literal["close"] = Field(description="close: the summary of the phase.")
-    message: str = Field(description=(
-        "The summary of the phase for the person, in the person's language."))
+    decision: Literal["done"] = Field(description=DONE_ONLY)
+    state: Literal["established", "partial"] | None = Field(default=None, description=STATE)
+    refs: list[str] = Field(default_factory=list, description=REFS)
+    for_person: str = Field(default="", description=FOR_PERSON)
 
 
-class MeasureSummary(BaseModel):
-    """Qualitative Measure findings. The application writes the observed specification comparison."""
-    model_config = ConfigDict(extra="forbid")
-
-    data: str = Field(default="", description="What the file covers and how usable the measurements are.")
-    distribution: str = Field(default="", description="The observed level, spread and shape of the measure.")
-    time: str = Field(default="", description="What the analysis in time established and what remains open.")
-
-
-class MeasureTurn(Turn):
-    """A Measure move when the confirmed measure has specification limits."""
-    message: str = Field(default="", description="The next request when move is write. Leave empty when move is close.")
-    qualitative: MeasureSummary | None = Field(default=None, description="For close, the three qualitative findings.")
-
-
-class MeasureClose(BaseModel):
-    """Close Measure on the budget limit with the qualitative findings available."""
-    model_config = ConfigDict(extra="forbid")
-
+class SynthesisJudgement(_Judged):
+    """The judge on the synthesis (Analyze 5, PROMPT_GIUDICE_E_DOMANDE.md third version): no decision, only the
+    reading, the references and the answer for the person; a field it does not have is ignored. Accepted once its
+    references are in the register."""
     reading: str = Field(description=READING)
-    move: Literal["close"] = Field(description="Close Measure without further requests.")
-    qualitative: MeasureSummary | None = Field(default=None, description="The qualitative findings from Measure.")
+    refs: list[str] = Field(default_factory=list, description=SYNTHESIS_REFS)
+    for_person: str = Field(default="", description=SYNTHESIS_FOR_PERSON)
+
+
+class Question(_Form):
+    """The asker: one question in words to the assistant and the columns it is about. It has no done."""
+    question: str = Field(description=QUESTION)
+    columns: list[str] = Field(default_factory=list, description=COLUMNS)
+
+    @field_validator("question", mode="before")
+    @classmethod
+    def _question(cls, value):
+        return _text(value)
+
+    @field_validator("columns", mode="before")
+    @classmethod
+    def _column_names(cls, value):
+        return _names(value)
+
+
+class ExchangeOutcome(BaseModel):
+    """The outcome form the chat fills when it answered a question of the assessment without running an analysis
+    (`OUTCOME_FORM`): a field it does not have is ignored; the outcome is required, the reference is checked by the
+    application in the register."""
+    model_config = ConfigDict(extra="ignore")
+    outcome: Literal["not_possible_in_this_step", "already_done", "asks_to_proceed"] = Field(
+        description="Required: not_possible_in_this_step, already_done or asks_to_proceed.")
+    reason: str = Field(default="", description="For not_possible_in_this_step, one sentence, in the user's language.")
+    ref: str = Field(default="", description=("For already_done, the reference of the result (r1, r2…) that answers "
+                                              "the request."))
+
+    @field_validator("reason", "ref", mode="before")
+    @classmethod
+    def _texts(cls, value):
+        return "" if value is None else str(value)
+
+
+def judgement_schema(writable: bool, synthesis: bool = False) -> type[_Form]:
+    """The judge's form of this call: done or missing on a step with questions, only done on a step without, no
+    decision on the synthesis. Named «Judgement» for the recordings. The references are checked by the application
+    (`Chain.judge`)."""
+    base = SynthesisJudgement if synthesis else Judgement if writable else DoneJudgement
+    return create_model("Judgement", __base__=base)
+
+
+def missing(turn) -> str:
+    """What makes an answer unusable, or an empty text: a question without its text; a judgement without its reading,
+    a done without its state or its text for the person, a missing without the text of what is missing."""
+    if isinstance(turn, Question):
+        return "" if turn.question.strip() else "a question needs its text"
+    lacking = [] if turn.reading.strip() else ["the reading"]
+    if isinstance(turn, SynthesisJudgement):
+        lacking += [] if turn.for_person.strip() else ["for_person"]
+        return f"the synthesis needs {' and '.join(lacking)}" if lacking else ""
+    if turn.decision == "done":
+        lacking += [name for name, absent in (("the state", turn.state is None),
+                                              ("for_person", not turn.for_person.strip())) if absent]
+    elif not turn.missing.strip():
+        lacking.append("the text of what is missing")
+    return f"a judgement «{turn.decision}» needs {' and '.join(lacking)}" if lacking else ""
+
+
+def _first_sentence(text) -> str:
+    """The first sentence of a result's finding: what the line of a result says it found."""
+    text = " ".join(str(text or "").split())
+    end = re.search(r"(?<=[.!?])\s", text)
+    return text[:end.start()] if end else text
+
+
+def request_text(question: str, columns) -> str:
+    """The message to the assistant, composed by the application: the conductor's question, then one line with the
+    columns it named that are in the file."""
+    return question.strip() + ("\n" + ", ".join(f"`{c}`" for c in columns) if columns else "")
 
 
 def _days(sheet, data):
@@ -229,8 +685,22 @@ def _days(sheet, data):
     return None
 
 
-def define(sheet, original_question: str, project_question: str | None = None) -> dict:
-    """The final Define choices and the person's words linked to the confirmed measurement."""
+def conditions(sheet, data) -> dict[str, list[str]]:
+    """The conditions to examine of the sheet, split by `by_groups` into those read by groups and the numeric ones."""
+    names = [name for name in sheet.role_columns("cause") if data is not None and name in data.columns]
+    grouped = [name for name in names if by_groups(sheet, data, name)]
+    return {"by_groups": grouped, "numeric": [name for name in names if name not in grouped]}
+
+
+def define(sheet, original_question: str, project_question: str | None = None, *, streams=None, facts=None,
+           periods=(), data=None) -> dict:
+    """The final Define choices and the person's words linked to the confirmed measurement: the four confirmed items
+    (measure, requirement, time order, parallel processes, each said «none confirmed» when missing), the conditions to
+    examine by groups and numeric, the person's hypothesis and the facts Python computed (PIANO_COLLOQUIO_CONFERME §3).
+    The parallel processes are the column of the processes and its values: the column of the measure the application
+    made for each process stays internal (PROMPT_GIUDICE_E_DOMANDE.md, second version)."""
+    streams = streams or {}
+    split = conditions(sheet, data)
     measure = {"column": sheet.measure_col, "type": sheet.measure_type}
     words = [person_words(sheet.measure_quote, sheet.messages)]
     if context := sheet.context:
@@ -247,28 +717,124 @@ def define(sheet, original_question: str, project_question: str | None = None) -
     if sheet.measure_type == "count":
         measure["constant_exposure_confirmed"] = sheet.exposure_constant
 
+    if sheet.desired_of:
+        measure["made_by_the_application_from"] = sheet.desired_of
+
     view = {"provenance": "Statistical Assessment Define sheet confirmed by the person",
             "original_question": original_question,
             "project_question": sheet.project_question or project_question or original_question,
-            "measure": measure, "effect": sheet.effect, "population": sheet.population}
-    limits = {side: {"value": value, "source": "dataset column", "column": source} if source
-              else {"value": value, "source": "value confirmed by the person"}
-              for side, value, source in zip(("lower", "upper"), sheet.specs or (None, None), sheet.spec_columns)
-              if value is not None}
-    fields = {"specification_limits": limits, "order": sheet.order_col, "parallel_stream": sheet.stream_col,
-              "subgroups": sheet.role_columns("subgroup"),
-              "pairs": dict(zip(("before", "after"), sheet.pairs)) if sheet.pairs else None,
+            "measure": measure, "measure_reliability": RELIABILITY_VIEW.get(sheet.reliability, sheet.reliability),
+            "effect": sheet.effect, "population": sheet.population, "requirement": requirement(sheet), "time_order": time_order(sheet, periods),
+            "parallel_processes": ({"column": sheet.stream_col, "values": list(streams),
+                                    "counted": STREAMS_COUNTED.format(k=len(streams), col=sheet.stream_col,
+                                                                      fit=max(1, 5 // len(streams)))}
+                                   if streams else "none confirmed: the rows form one process"),
+            "conditions_by_groups": split["by_groups"], "numeric_conditions": split["numeric"],
+            "rational_subgroups": sheet.role_columns("subgroup")}
+    if sheet.cause_text or sheet.cause_col:
+        view["persons_hypothesis"] = {"words": sheet.cause_text, "status": "hypothesis to verify, not a fact",
+                                      "column": sheet.cause_col or "no column of the file records it"}
+    if facts:
+        view["facts_computed_by_python"] = facts
+    fields = {"pairs": dict(zip(("before", "after"), sheet.pairs)) if sheet.pairs else None,
               "target_in_persons_words": person_words(sheet.target, sheet.messages) if sheet.target else None}
     view.update({key: value for key, value in fields.items() if value})
     if sheet.comparison_col:
         comparison = {"column": sheet.comparison_col, "group_expected_worse": sheet.worse_group,
                       "comparison_group": sheet.other_group}
         view["comparison"] = {key: value for key, value in comparison.items() if value is not None}
-    if sheet.reference_value is not None:
-        view["reference"] = {"value": sheet.reference_value, "source": "value confirmed by the person"}
-        if sheet.expected_side:
-            view["reference"]["expected_side"] = sheet.expected_side
     return json_safe(view)
+
+
+# What the chat, the judge and the asker read next to the parallel processes (ANALISI_PROVA_ACCORTEZZE.md, P1): the
+# application divides some analyses by process, and the limit of five analyses of one question counts them divided.
+STREAMS_COUNTED = ("the charts over time and the capability on the measure are run by the application once for each of "
+                   "the {k} values of `{col}`: in the limit of five analyses of one question each of them counts {k} "
+                   "times, so one question holds at most {fit} of them.")
+
+
+# The reliability of the measure as the person confirmed it in the box (`Sheet.reliability`): «inadequate» stops the
+# work before Measure, so the chain sees only the other two (PIANO_ACCORTEZZE.md, step D).
+RELIABILITY_VIEW = {"adequate": "confirmed by the person as adequate",
+                    "not_verified": "not verified: the person did not confirm that the measure can be trusted"}
+
+
+def requirement(sheet) -> dict | str:
+    """The requirement confirmed in Define: target value, specification limits, desired value; or that none was."""
+    out = {}
+    if sheet.reference_value is not None:
+        out["target_value"] = {"value": sheet.reference_value, "source": "value confirmed by the person"}
+        if sheet.expected_side:
+            out["target_value"]["expected_side"] = sheet.expected_side
+    limits = {side: {"value": value, "source": "dataset column", "column": source} if source
+              else {"value": value, "source": "value confirmed by the person"}
+              for side, value, source in zip(("lower", "upper"), sheet.specs or (None, None), sheet.spec_columns)
+              if value is not None}
+    if limits:
+        out["specification_limits"] = limits
+    if sheet.desired is not None:
+        out["desired_value"] = {"value": sheet.desired, "column": sheet.desired_of or sheet.measure_col,
+                                "counted_value_of_the_measure": sheet.event}
+    return out or "none confirmed: no target value, no specification limits, no desired value"
+
+
+def time_order(sheet, periods=()) -> dict | str:
+    if sheet.order_col:
+        return {"column": sheet.order_col, "period_columns_made_from_it": list(periods)}
+    if sheet.row_order:
+        return "the rows of the file, confirmed by the person as already in time order"
+    return ("none confirmed: no chart over time can be made, and the behaviour in time is not assessable with these "
+            "data")
+
+
+def _pct(part: int, whole: int) -> float | None:
+    return round(100 * part / whole, 2) if whole else None
+
+
+def _counts(values, specs, event) -> dict | None:
+    """Counts of one set of rows of the measure: against the limits for numbers, of the value that counts for a 0/1
+    measure. Plain pandas counts on the confirmed items: Python keeps the numbers, the conductor reads them."""
+    present = values.dropna()
+    lower, upper = specs
+    if lower is not None or upper is not None:
+        if not pd.api.types.is_numeric_dtype(present) or pd.api.types.is_bool_dtype(present):
+            return None
+        present = present[present.abs() != float("inf")]  # like the registered tools: only finite values count
+        out = {"values": int(len(present)), "not_counted_empty_or_infinite": int(len(values) - len(present))}
+        below = int((present < lower).sum()) if lower is not None else 0
+        above = int((present > upper).sum()) if upper is not None else 0
+        if lower is not None:
+            out.update(lower_limit=lower, below_lower_limit=below)
+        if upper is not None:
+            out.update(upper_limit=upper, above_upper_limit=above)
+        outside = below + above
+        return {**out, "outside_the_limits": outside, "share_outside_pct": _pct(outside, len(present))}
+    if event is not None:
+        hits = int((present == event).sum())
+        return {"rows_with_a_value": int(len(present)), "empty": int(values.isna().sum()),
+                "value_that_counts": event, "rows_with_the_value_that_counts": hits,
+                "share_pct": _pct(hits, len(present))}
+    return None
+
+
+def python_facts(sheet, data, streams=None) -> dict:
+    """The facts Python computes at the confirmation (PIANO_COLLOQUIO_CONFERME §3): counts against the confirmed
+    limits, or the share of the value that counts, on the whole file and on each confirmed parallel process."""
+    measure = sheet.measure_col
+    if not measure or measure not in data.columns:
+        return {}
+    specs, event = sheet.specs or (None, None), sheet.event if sheet.measure_type == "yes_no" else None
+    whole = _counts(data[measure], specs, event)
+    if whole is None:
+        return {}
+    facts = {"whole_file": {"column": measure, **whole}}
+    if streams and sheet.stream_col in data.columns:  # on the rows of each process: elsewhere its column is empty
+        # the column named is the measure: the column the application made for each process stays internal
+        process = data[sheet.stream_col].map(lambda v: v.item() if hasattr(v, "item") else v)
+        facts["by_process"] = {str(value): {"column": measure,
+                                            **(_counts(data.loc[process == value, column], specs, event) or {})}
+                               for value, column in streams.items() if column in data.columns}
+    return json_safe(facts)
 
 
 def data_state(sheet, data) -> str:
@@ -276,8 +842,7 @@ def data_state(sheet, data) -> str:
     name = sheet.measure_col
     values = data[name]
     groups = dict.fromkeys([sheet.comparison_col, sheet.stream_col, *sheet.role_columns("subgroup"),
-                            *(col for col in sheet.role_columns("cause") if sheet.columns[col].reading == "groups"
-                              or not pd.api.types.is_numeric_dtype(data[col]) or data[col].nunique() == 2)])
+                            *(col for col in sheet.role_columns("cause") if by_groups(sheet, data, col))])
     missing = f"{name}: {int(values.isna().sum())} missing values ({values.isna().mean():.2%})"
     if pd.api.types.is_numeric_dtype(values):
         missing += f", the others between {values.min():.1f} and {values.max():.1f}"
@@ -299,40 +864,139 @@ def data_state(sheet, data) -> str:
     return "; ".join(parts) + "."
 
 
-def found(work: dict) -> list[dict]:
+def _table_size(table) -> tuple[int, list]:
+    """Rows and columns of a table as `_result_for_model` gives it: a list of rows, or the compact form."""
+    if isinstance(table, dict):
+        return len(table.get("rows") or []), list(table.get("columns") or [])
+    rows = table if isinstance(table, list) else []
+    return len(rows), list(rows[0]) if rows and isinstance(rows[0], dict) else []
+
+
+def _fitted(item: dict, whole: dict) -> dict:
+    """The result within `RESULT_CHARS`: its largest tables first are named in `left_out`, with their size, instead of
+    shown. The whole-table summaries, the reading and the key values always stay: nothing is left out in silence."""
+    tables, left = dict(item.get("tables") or {}), []
+    def size():
+        return len(json.dumps({**item, "tables": tables, "left_out": left}, ensure_ascii=False, default=str))
+    while tables and size() > RESULT_CHARS:
+        name = max(tables, key=lambda key: len(json.dumps(tables[key], ensure_ascii=False, default=str)))
+        rows, columns = _table_size(tables.pop(name))
+        total = (whole.get(name) or {}).get("rows_total", rows)
+        left.append({"table": name, "rows": total, "columns": columns, "why": "too large for this input"})
+    return {**item, "tables": tables, **({"left_out": left} if left else {})}
+
+
+def _read_columns(cap, arguments: dict, scope) -> list[str]:
+    """The column names a call reads: its column parameters and its column selection."""
+    names = [*(scope or [])]
+    for spec in cap.parameters:
+        value = arguments.get(spec.name)
+        if "column" in spec.kind and value is not None:
+            names += [value] if isinstance(value, str) else [v for v in value if isinstance(v, str)]
+    return list(dict.fromkeys(names))
+
+
+def found(work: dict, confirmed: ConfirmedDefine | None = None) -> list[dict]:
+    """Every validated result of an exchange as the conductor reads it: the reading, the key values, the tables the
+    chat model receives, the summary computed on the whole of each table shown in part (`whole_table`), the warnings.
+    With `confirmed`, an internal column of a parallel process is written as its readable title in what the models
+    read (`ConfirmedDefine.conceal`). `SOURCE` keeps for Python what the call read; `record` takes it out."""
     from src.agent.conversation import _describe, _result_for_model, get_capability
 
     items = []
+    artifacts = work.get("artifact_ids", {})
     for evidence in work.get("evidence", []):
         cap = get_capability(evidence["capability_id"])
         result = _result_for_model(evidence["result"])
-        args = _describe(cap, evidence["arguments"], evidence.get("scope_columns"))
-        item = {"analysis": cap.name + (f" ({args})" if args else ""),
+        # a result on one parallel process is named with the measure and the process, never its internal column
+        args = _describe(cap, evidence.get("shown_arguments", evidence["arguments"]), evidence.get("scope_columns"))
+        whole = result.get("whole_table") or {}
+        table = evidence.get("summary_table")  # a result on a summary table names it (PIANO_COLLOQUIO_CONFERME §3)
+        item = {"analysis": cap.name + (f" ({args})" if args else "")
+                + (f", on the summary table {table}, not on the rows of the file" if table else ""),
                 "found": result.get("deterministic_interpretation"), "key_metrics": result.get("key_metrics"),
                 "tables": result.get("aggregate_tables_preview"),
+                **({"whole_table": whole, "preview_note": result.get("preview_note")} if whole else {}),
                 "warnings": [*result.get("warnings", []), *result.get("limitations", [])]}
-        if len(json.dumps(item, ensure_ascii=False, default=str)) > RESULT_CHARS:
-            item["tables"] = "left out: too large"
-        items.append(json.loads(json.dumps(item, ensure_ascii=False, default=str)))
+        item = json.loads(json.dumps(_fitted(item, whole), ensure_ascii=False, default=str))
+        if confirmed is not None:
+            item = confirmed.conceal(item)
+        source = {"capability": cap.id, "arguments": evidence["arguments"],
+                  "columns": _read_columns(cap, evidence["arguments"], evidence.get("scope_columns")),
+                  "artifact": artifacts.get(evidence.get("step_id"))}
+        if cap.id == SELECTION:
+            tables = evidence["result"].get("tables_as_records") or {}
+            source["selection"] = json_safe({"key_metrics": evidence["result"].get("key_metrics") or {},
+                                             "candidates": tables.get("candidates") or [],
+                                             "steps": tables.get("steps") or []})
+        items.append({**item, SOURCE: source})
     return items
 
 
-def named(step) -> str:
+def named(step, confirmed: ConfirmedDefine | None = None) -> str:
     from src.agent.conversation import _describe, get_capability
 
     cap = get_capability(step.capability_id)
-    args = _describe(cap, step.variables, step.scope_columns)
+    args = _describe(cap, confirmed.readable(step.variables) if confirmed is not None else step.variables,
+                     step.scope_columns)
     return cap.name + (f" ({args})" if args else "")
 
 
-def merged(kept: dict, new: dict) -> dict:
-    result = {}
-    for key in ("run", "not_run"):
-        seen = {}
-        for item in [*kept[key], *new[key]]:
-            seen[json.dumps(item, sort_keys=True, ensure_ascii=False)] = item
-        result[key] = list(seen.values())
-    return result
+def _short(text: str, size: int) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= size else text[:size - 1].rstrip() + "…"
+
+
+PRESET = "not applicable"  # a criterion the confirmed Define rules out: closed at the start, never current
+NO_ORDER_STATE = ("not applicable: no time order was confirmed in Define, so no chart over time can be "
+                  "made and the behaviour in time is not assessable with these data")
+NO_REQUIREMENT_STATE = ("not applicable: no requirement was confirmed in Define (no target value, no "
+                        "specification limits, no desired value), so the performance cannot be compared with one")
+NO_GROUPS_STATE = ("not applicable: Define confirmed no condition to examine read by groups, so there are no "
+                   "groups between which to compare the measure")
+NO_TOGETHER_STATE = ("not applicable: Define confirmed fewer than two conditions to examine read by "
+                     "groups, so no conditions by groups can be read together")
+NO_NUMERIC_STATE = ("not applicable: Define confirmed no numeric condition to examine besides the "
+                    "measure, so there is no relation with a numeric condition to read")
+NO_NUMBER_STATE = ("not applicable: the measure confirmed in Define is not a number, so the shape of its relation "
+                   "with a numeric condition cannot be drawn")
+
+
+def by_groups(sheet, data, name: str) -> bool:
+    """A condition read by groups: the reading the person confirmed, a column that is not numeric, or a numeric column
+    with two values (the groups of `data_state`)."""
+    column = sheet.columns.get(name)
+    return ((column is not None and column.reading == "groups") or not pd.api.types.is_numeric_dtype(data[name])
+            or data[name].nunique() == 2)
+
+
+def grouped_conditions(sheet, data, causes: list[str], streams=None) -> list[str]:
+    """The conditions Analyze reads by groups: those of the sheet, then the column of the parallel processes and the
+    person's comparison column."""
+    grouped = [name for name in causes if by_groups(sheet, data, name)]
+    return grouped + [name for name in dict.fromkeys([sheet.stream_col if streams else None, sheet.comparison_col])
+                      if name and name in data.columns and name not in grouped]
+
+
+def analyze_start(sheet, data, causes: list[str], ordered: bool, streams=None) -> list[str | None]:
+    """The criteria of Analyze the confirmed Define rules out, closed as not applicable with the reason; the others
+    open. The column of the parallel processes and the person's comparison column are read by groups too. The
+    selection (4) and the synthesis (5) are never closed here: the selection is closed by the application only when
+    its tool refuses it (`check_selection`)."""
+    grouped = grouped_conditions(sheet, data, causes, streams)
+    numeric = [name for name in causes if not by_groups(sheet, data, name)]
+    measure = sheet.measure_col
+    number = (sheet.measure_type != "yes_no" and measure in data.columns
+              and pd.api.types.is_numeric_dtype(data[measure]) and not pd.api.types.is_bool_dtype(data[measure]))
+    states = [None] * len(CRITERIA["Analyze"])
+    for index, impossible, reason in (
+            (DIFFERENCES_CRITERION, not grouped, NO_GROUPS_STATE),
+            (TOGETHER_CRITERION, len(grouped) < 2, NO_TOGETHER_STATE),
+            (SHAPE_CRITERION, not numeric, NO_NUMERIC_STATE),
+            (SHAPE_CRITERION, not number, NO_NUMBER_STATE)):
+        if impossible and states[index] is None:
+            states[index] = reason
+    return states
 
 
 @dataclass
@@ -340,18 +1004,119 @@ class Chain:
     person: dict
     confirmed: ConfirmedDefine
     x_roles: dict
-    closed_phases: list[str]
+    closed_steps: list[str]  # one line for each step of the phases already ended, with what it found
     states: list[str | None]
     phase: str = "Measure"
     current: int = 1
-    left: int = 2 * len(CRITERIA["Measure"]) + MARGIN
-    facts: dict = field(default_factory=lambda: {"run": [], "not_run": []})
-    assistant_text: str = ""
-    summaries: list[str] = field(default_factory=list)
+    left: int = LIMITS["Measure"]
+    # the register of the whole assessment: ref, phase, the steps it was obtained in, item, times
+    results: list[dict] = field(default_factory=list)
+    requests: list[str] = field(default_factory=list)  # one line per message of this phase, with what came of it
+    notice: str | None = None  # what the application did with the asker's last answer, read once at its next call
+    judge_notice: str | None = None  # the same for the judge's last answer, read once at its next call
+    missing_text: str = ""  # what the judge says is still missing for the current step: the asker asks for it
+    judge_due: bool = True  # the judge is called next: at the start of a step and after every exchange
+    exchanges: list[dict] = field(default_factory=list)  # one per message to the chat: what the chat did with it
+    silent: int = 0  # exchanges in a row in which the assistant did not answer
+    # the texts of the closed phases, criterion by criterion: by the judge (its text for the person, in the person's
+    # language; «conductor» in `by`) or by the application (English: the page translates it)
+    sections: list[dict] = field(default_factory=list)
+    for_person: dict[int, str] = field(default_factory=dict)  # the judge's text of each criterion done
+    budget: int = 0  # the requests the current criterion may use
+    used: int = 0  # the requests it used
+    since: int = 0  # the first line of `requests` made for it
+    last_reading: str = ""  # the judge's last reading on it
     artifact_ids: list[str] = field(default_factory=list)
     measure_results: dict[str, baseline.ResultRef] = field(default_factory=dict)
     measure_baseline: dict | None = None
     order_columns: tuple[str, ...] = ()
+    # the states Analyze starts with: the criteria the confirmed Define makes impossible are already a limit
+    analyze_states: list[str | None] = field(default_factory=lambda: [None] * len(CRITERIA["Analyze"]))
+    causes: list[str] = field(default_factory=list)  # the «possible cause» columns of the sheet
+    groups: list[str] = field(default_factory=list)  # the numeric ones the sheet reads by groups
+    selection: dict | None = None  # the required step of Analyze: status done, refused or not_run, ref, reason
+    # the conditions to examine split by `by_groups` ({"by_groups": [...], "numeric": [...]}); the conditions Analyze
+    # reads by groups (`grouped_conditions`: with the column of the processes and the comparison column)
+    conditions: dict = field(default_factory=lambda: {"by_groups": [], "numeric": []})
+    grouped: list[str] = field(default_factory=list)
+    ordered: bool = False  # a time order was confirmed
+    # the calls the application or a tool refused, from the register of the exchanges, never from the chat's words:
+    # phase, step, request, capability, arguments, reason (PIANO_ACCORTEZZE.md, step A)
+    refusals: list[dict] = field(default_factory=list)
+    synthesis_rejected: int = 0  # syntheses refused by the check against the verdicts (decision 6)
+    flagged: str = ""  # the sentence of the synthesis the check still found in contrast, the second time
+    flagged_texts: list = field(default_factory=list)  # every sentence kept as a limit: step, sentence, line (P4)
+    text_rejected: dict = field(default_factory=dict)  # texts refused by the check, per step (P4)
+    # every step of an ended phase: its state and the text written for the person, the source of the synthesis
+    step_records: list = field(default_factory=list)
+    checks: list[dict] = field(default_factory=list)  # the checks of the synthesis: lines, text, answer
+    because: str = ""  # why the application stopped the last batch, when it did
+    moves: int = 0  # the moves of the current phase: none in Analyze means a stop right after Measure
+    invalid: int = 0  # answers in a row of the judge or the asker that are not usable (missing field, unreadable)
+    failed: str = ""  # why the assessment stopped as an error of the application
+    log: list[dict] = field(default_factory=list)  # one entry per answer of the judge or the asker: what was read and done
+
+    @property
+    def tool_ids(self) -> list[str]:
+        """The analyses of the current step: the chat has exactly them; the judge and the asker never see them."""
+        tools = list(CRITERION_TOOLS[self.phase][self.current])
+        if self.phase == "Measure" and self.current == STABILITY_CRITERION:
+            # the control chart that fits the confirmed Define, and no other (user decision of 9 December 2026): the
+            # kind of measure and the confirmed rational subgroups decide it, as the general rule of the charts
+            fitting = _fitting_chart(self)
+            tools = [name for name in tools if name not in TIME_CHARTS or name == fitting]
+        return tools
+
+    @property
+    def writable(self) -> bool:
+        """The asker can ask the assistant on the current step: it has analyses, and it is not the columns together
+        after the application ran the selection. On a step that is not writable only the judge is called, done only."""
+        return bool(self.tool_ids) and not (self.phase == "Analyze" and self.current == SELECTION_CRITERION
+                                            and self.selection is not None)
+
+    def first_open(self) -> int:
+        """The first criterion not closed; when every one is closed, the last."""
+        return next((i for i, state in enumerate(self.states) if state is None), len(self.states) - 1)
+
+    def preset(self) -> bool:
+        """The current criterion was closed by the application at the start: no criterion is open in this phase."""
+        return (self.states[self.current] or "").startswith(PRESET)
+
+    def enter(self) -> None:
+        """The current criterion begins: its share of the phase's exchanges, divided over the open criteria that have
+        analyses (what one does not use passes to the next); a criterion without analyses gets declarations only."""
+        self.budget = step_budget(self, self.phase, self.current) or NO_TOOL_ATTEMPTS
+        self.used, self.since, self.last_reading, self.notice = 0, len(self.requests), "", None
+        self.judge_notice, self.missing_text, self.judge_due = None, "", True
+
+    def spend(self, exchange: bool) -> None:
+        """One request of the current criterion; `exchange`: it also used one exchange of the phase."""
+        self.used += 1
+        if exchange:
+            self.left -= 1
+
+    def spent(self) -> None:
+        """Called after the judge said that something is missing: when the current criterion used its requests (or no
+        exchange of the phase is left to ask with), the application closes it as failed, with what was asked for it
+        and what came of it, and the judge's last reading."""
+        if self.states[self.current] is not None:
+            return
+        no_exchange = self.writable and self.left <= 0
+        if self.used < self.budget and not no_exchange:
+            return
+        asked = self.requests[self.since:]
+        boxes = step_boxes(self, self.phase, self.current)
+        got = list(dict.fromkeys(ref for box in boxes for ref in box["refs"]))
+        lacking = [box["what"] for box in boxes if box["status"] == EMPTY]
+        text = (f"{INCOMPLETE} on {', '.join(got)}: the requests of the step ended with these results still not in the "
+                f"register: {'; '.join(lacking)}; " if got and lacking else f"{FAILED}: ")
+        text += "asked for it: " + " | ".join(asked) if asked else "nothing was asked for it"
+        if no_exchange and self.used < self.budget:
+            text += "; no exchange of the phase was left"
+        if self.last_reading:
+            text += f"; the judge's last reading: {self.last_reading}"
+        self.states[self.current] = text
+        self.advance()
 
     def define_context(self) -> ConfirmedDefine:
         if self.phase == "Analyze":
@@ -363,6 +1128,260 @@ class Chain:
             return replace(self.confirmed, view={**self.confirmed.view, **extras})
         return self.confirmed
 
+    def chat_define(self) -> ConfirmedDefine:
+        """The confirmed Define the chat receives: with one line for each result in the register (its reference and
+        analysis), so that it can answer «already done» with the reference of the result."""
+        context = self.define_context()
+        if not self.results:
+            return context
+        lines = [f"{entry['ref']}: {entry['item']['analysis']}" for entry in self.results]
+        return replace(context, view={**context.view, "results_of_this_assessment": lines})
+
+    def selection_arguments(self) -> dict:
+        return {"y_col": self.confirmed.measure, "x_cols": list(self.causes),
+                **({"group_cols": list(self.groups)} if self.groups else {})}
+
+    def record(self, items: list[dict]) -> tuple[list[str], list[str]]:
+        """The refs of the results new to the register and of those run again with the same outcome."""
+        new, again = [], []
+        here = [self.phase, self.current]
+        for item in items:
+            source = item.get(SOURCE) or {}
+            item = {key: value for key, value in item.items() if key != SOURCE}
+            key = json.dumps(item, sort_keys=True, ensure_ascii=False)
+            if hit := next((entry for entry in self.results if entry["key"] == key), None):
+                hit["times"] += 1
+                if here not in hit["steps"]:
+                    hit["steps"].append(here)
+                hit["artifacts"] += [source["artifact"]] if source.get("artifact") else []
+                again.append(hit["ref"])
+                self.selected(hit)
+                continue
+            ref = f"r{len(self.results) + 1}"
+            entry = {"ref": ref, "phase": self.phase, "steps": [here], "item": item, "key": key, "times": 1,
+                     "source": source, "artifacts": [source["artifact"]] if source.get("artifact") else []}
+            self.results.append(entry)
+            new.append(ref)
+            self.selected(entry)
+        return new, list(dict.fromkeys(again))
+
+    def selected(self, entry: dict) -> None:
+        """A result of the required selection: the measure against every possible cause of the sheet."""
+        source = entry.get("source") or {}
+        args = source.get("arguments") or {}
+        if (source.get("capability") == SELECTION and args.get("y_col") == self.confirmed.measure
+                and set(self.causes) <= set(args.get("x_cols") or []) and source.get("selection")
+                and (self.selection or {}).get("status") != "done"):
+            self.selection = {"status": "done", "ref": entry["ref"], **source["selection"]}
+
+    def refused(self, reason: str) -> None:
+        """The tool refused the required selection: the refusal enters the register and closes its criterion as a
+        limit (plan, phase 3, point 7)."""
+        from src.agent.conversation import _describe, get_capability
+
+        args = self.selection_arguments()
+        name = get_capability(SELECTION).name + f" ({_describe(get_capability(SELECTION), args)})"
+        ref = f"r{len(self.results) + 1}"
+        item = {"analysis": name, "refused_by_the_tool": reason}
+        self.results.append({"ref": ref, "phase": self.phase, "steps": [[self.phase, SELECTION_CRITERION]],
+                             "item": item, "times": 1, "artifacts": [],
+                             "key": json.dumps(item, sort_keys=True, ensure_ascii=False),
+                             "source": {"capability": SELECTION, "arguments": args, "columns": []}})
+        self.selection = {"status": "refused", "ref": ref, "reason": reason}
+        self.states[SELECTION_CRITERION] = f"not possible with these data ({ref}): the tool refused it: {reason}"
+        if self.current == SELECTION_CRITERION:
+            self.advance()
+
+    def advance(self) -> None:
+        """The next criterion not yet closed becomes current and begins; the last one stays current."""
+        later = [i for i in range(self.current + 1, len(self.states)) if self.states[i] is None]
+        if later:
+            self.current = later[0]
+            self.enter()
+
+    def ended(self) -> bool:
+        """The texts of the current phase are written."""
+        return bool(self.sections) and self.sections[-1]["phase"] == self.phase
+
+    def end(self) -> None:
+        """The phase is over (or stopped): its texts, criterion by criterion. Measure 1 is in the judge's text of
+        Measure 2; without that text, the application writes it. A criterion never reached says so."""
+        for i, name in enumerate(CRITERIA[self.phase]):
+            stopped = FAILED_STATE if self.failed else f"{FAILED}: the assessment stopped before it was done"
+            self.closed_steps.append(self.step_line(i, self.states[i] or stopped))
+            self.step_records.append({"phase": self.phase, "index": i, "step": name,
+                                      "state": self.states[i] or stopped, "text": self.for_person.get(i, "")})
+            if self.phase == "Measure" and i == 0 and 1 in self.for_person:
+                continue
+            if i in self.for_person:
+                section = {"phase": self.phase, "criterion": name, "text": self.for_person[i], "by": "conductor"}
+            else:
+                state = self.states[i] or stopped
+                section = {"phase": self.phase, "criterion": name, "by": "application",
+                           "text": f"{name.split('. ', 1)[1]}: {state.rstrip('.')}."}
+            self.sections.append(section)
+        self.for_person = {}
+
+    def step_line(self, index: int, state: str) -> str:
+        """One line of `closed_steps`: the phase, the step and what it found."""
+        return f"{self.phase} {CRITERIA[self.phase][index]}: {state}"
+
+    def closed(self) -> list[str]:
+        """The steps already closed: those of the ended phases, then those of this phase other than the current one."""
+        return [*self.closed_steps, *(self.step_line(i, state) for i, state in enumerate(self.states)
+                                      if state is not None and i != self.current)]
+
+    def stop_failed(self) -> None:
+        """The assessment stops as an error of the application: every step not done says so, in this phase and, when
+        it stops in Measure, in Analyze (whose steps closed from Define keep their reason)."""
+        if self.phase == "Analyze" and self.selection is None:
+            self.selection = {"status": "not_run", "ref": None, "reason": FAILED_REASON}
+        self.end()
+        if self.phase == "Measure":
+            self.phase, self.states, self.moves = "Analyze", list(self.analyze_states), 0
+            self.end()
+
+    def coverage(self, page) -> dict:
+        """Facts written by Python for the conductor: the possible causes read together with the measure (with the
+        refs) and those not yet; whether the level, the behaviour in time and the comparison with the target are in the
+        register. It imposes nothing."""
+        measure = self.confirmed.measure
+        read = {}
+        for entry in self.results:
+            columns = (entry.get("source") or {}).get("columns") or []
+            for column in self.causes:
+                if measure in columns and column in columns:
+                    read.setdefault(column, []).append(entry["ref"])
+        view = {"possible_causes_read_with_the_measure": read,
+                "possible_causes_not_read_with_the_measure": [c for c in self.causes if c not in read]}
+        return {**view, **self.measure_coverage(page)}
+
+    def _refs_of(self, pointers) -> list[str]:
+        artifacts = {pointer.get("artifact") for pointer in pointers}
+        return [entry["ref"] for entry in self.results if artifacts & set(entry.get("artifacts") or [])]
+
+    def measure_coverage(self, page) -> dict:
+        """Level, behaviour in time and specification comparison as `baseline.build` reads them from the Measure
+        results; the comparison with a target value from the register."""
+        view, measure = self.measure_baseline, self.confirmed.measure
+        if view is None:
+            data, name = page.get("data"), page.get("file_name") or "dataset"
+            if data is None or dataset_fingerprint(data, name) != self.confirmed.revision:
+                return {}
+            view = baseline.build(self.measure_results, page["agent_artifacts"], data, self.confirmed,
+                                  self.order_columns)
+        none = "no result in the register"
+        level = self._refs_of([view["level"].get("source") or {}]) if "source" in view["level"] else []
+        time = self._refs_of([result["source"] for result in view["ordered"].get("results", [])])
+        out = {"level_of_the_measure": level or none, "behaviour_in_time": time or none}
+        target = []
+        if (reference := self.confirmed.reference) is not None:
+            event = self.confirmed.event
+            for entry in self.results:
+                source = entry.get("source") or {}
+                args, cap = source.get("arguments") or {}, source.get("capability")
+                if ((cap == "one_proportion_test_dataset" and args.get("outcome_col") == measure
+                     and args.get("success_value") == event and args.get("target_prop") == reference)
+                        or (cap == "one_sample_ttest" and args.get("column") == measure
+                            and args.get("target") == reference)):
+                    target.append(entry["ref"])
+        if specification := view.get("specification"):
+            if specification.get("status") != "unmeasured":
+                target += self._refs_of([specification.get("source") or {}])
+        if reference is None and "specification" not in view:
+            out["comparison_with_the_target"] = "no target or limits confirmed in Define"
+        else:
+            out["comparison_with_the_target"] = list(dict.fromkeys(target)) or none
+        return out
+
+    def step_requests(self) -> list[str]:
+        """The lines of `requests` made for the current step, with what came of each."""
+        return self.requests[self.since:]
+
+    @property
+    def requests_left(self) -> int:
+        return max(0, self.budget - self.used)
+
+    def of_current(self, entry: dict) -> bool:
+        """A result obtained in the current step (also when it was first obtained in another)."""
+        return [self.phase, self.current] in entry.get("steps", [])
+
+    def result_line(self, entry: dict) -> str:
+        """One line of a result: its reference, its analysis, the step it was first obtained in, what it found (the
+        first sentence of its finding, or the tool's refusal)."""
+        item = entry["item"]
+        phase, index = (entry.get("steps") or [[entry["phase"], None]])[0]
+        where = f"{phase} {CRITERIA[phase][index]}" if index is not None else phase
+        what = (f"refused by the tool: {item['refused_by_the_tool']}" if "refused_by_the_tool" in item
+                else _first_sentence(item.get("found")) or "no finding written")
+        again = f"; run {entry['times']} times with the same outcome" if entry["times"] > 1 else ""
+        return f"{entry['ref']}: {item['analysis']} ({where}{again}): {what}"
+
+    def judge_results(self) -> dict:
+        """What the judge reads: every result of the current step in full, the others in one line each."""
+        return {"of_this_step": [{"ref": entry["ref"], **entry["item"]} for entry in self.results
+                                 if self.of_current(entry)],
+                "of_earlier_steps": [self.result_line(entry) for entry in self.results if not self.of_current(entry)]}
+
+    def synthesis_results(self) -> dict:
+        """What the judge reads for the synthesis: every result of the assessment in full and the text written for
+        the person at each step, ended phases first (user request of 10 December 2026: the synthesis re-presents what
+        it read in full, it never rebuilds it from one line)."""
+        steps = [{"phase": section["phase"], "step": section["criterion"], "text": section["text"]}
+                 for section in self.sections]
+        steps += [{"phase": self.phase, "step": CRITERIA[self.phase][i], "text": text}
+                  for i, text in sorted(self.for_person.items()) if text and i != self.current]
+        return {"all_results": [{"ref": entry["ref"], **entry["item"]} for entry in self.results],
+                "for_person_of_each_step": steps}
+
+    def ask_results(self) -> list[str]:
+        """What the asker reads: one line for each result in the register."""
+        return [self.result_line(entry) for entry in self.results]
+
+    def judge(self, turn) -> bool:
+        """A done of the judge on the current criterion: accepted only with refs of the register, the criterion of the
+        required selection only on its own result, and only when no box of the step is empty (`step_boxes`); a done
+        «established» with a refused box is recorded partial (PIANO_ACCORTEZZE.md, decision 1). Accepted: the criterion
+        is closed with the judge's text for the person and the next open one begins. Refused: `notice` says why, with
+        the empty boxes. True when accepted."""
+        current, self.notice = self.current, None
+        if self.states[current] is not None:  # closed by the application: no declaration changes it
+            return False
+        known = {entry["ref"] for entry in self.results}
+        refs = list(dict.fromkeys(turn.refs))
+        valid, unknown = [r for r in refs if r in known], [r for r in refs if r not in known]
+        why = ""
+        if not valid:
+            why = (f"the references {', '.join(unknown)} are not in the register" if unknown
+                   else "it cites no result of the register")
+        elif self.phase == "Analyze" and current == SELECTION_CRITERION:
+            done = self.selection if (self.selection or {}).get("status") == "done" else None
+            if done is None:
+                why = ("the multiple regression with the selection of the columns, on the measure and every possible "
+                       "cause, is not in the register")
+            elif done["ref"] not in valid:
+                why = f"it does not cite the result of the selection ({done['ref']})"
+        state = getattr(turn, "state", None) or SYNTHESIS_STATE
+        boxes = [] if why else step_boxes(self, self.phase, current)
+        if empty := [box["what"] for box in boxes if box["status"] == EMPTY]:
+            why = "these results of the step are not in the register: " + "; ".join(empty)
+        if why:
+            self.notice = self.confirmed.conceal(
+                f"The declaration «done, {state}» was not accepted: {why}. The step stays open.")
+            return False
+        recorded, note = state, ""
+        if state == "established" and (refused := [box["what"] for box in boxes if box["status"] != TRUE]):
+            recorded = "partial"  # a fact of the register, not a choice: what was refused is not established
+            note = (" (declared established; recorded partial by the application, refused: "
+                    + "; ".join(refused) + ")")
+        text = recorded + f" on {', '.join(valid)}: {turn.reading}" + note
+        if unknown:
+            text += f" (references not in the register, left out: {', '.join(unknown)})"
+        self.states[current] = text
+        self.for_person[current] = turn.for_person.strip()
+        self.advance()  # the next step begins: the judge is called first
+        return True
+
     def finish_measure(self, page) -> None:
         if self.measure_baseline is None:
             data, name = page.get("data"), page.get("file_name") or "dataset"
@@ -371,111 +1390,1147 @@ class Chain:
                     self.measure_results, page["agent_artifacts"], data, self.confirmed, self.order_columns)
 
 
+# --- the boxes of each step (PIANO_ACCORTEZZE.md, step A) -------------------------------------------------------------
+# From the confirmed Define and the register, Python lists the results each step needs and whether they are there. It
+# never chooses an analysis: the chat chooses and runs them; a box only says whether a declared «done» is true. A box
+# is true when a result of the register gives it (obtained in this step or an earlier one), refused when the
+# application or a tool refused the call that gives it (recorded in `Chain.refusals` from the exchanges, never from a
+# sentence of the chat), empty otherwise.
+TRUE, REFUSED_BOX, EMPTY = "true", "refused", "empty"
+CHART_WORDS = {"imr_chart": "a control chart of the individual values", "xbar_r_chart": "a control chart of the "
+               "subgroup means", "p_chart": "a control chart of the share of bad units",
+               "c_chart": "a control chart of the count of defects"}
+LOCATION_TOOLS = ("numeric_summary", "grouped_numeric_summary", "boxplot_chart", "histogram_chart")
+COMPARISON_TOOLS = {"one_way_anova": ("response_col", "group_col"), "two_sample_ttest": ("value_col", "group_col"),
+                    "mann_whitney_test": ("value_col", "group_col"),
+                    "two_proportion_test_dataset": ("outcome_col", "group_col")}
+PAIRED_TOOLS = ("paired_ttest", "wilcoxon_test")
+FACTS_REF = "the counts computed by Python at the confirmation"
+
+
+def _measure_kind(chain) -> str:
+    return (chain.confirmed.view.get("measure") or {}).get("type") or "numeric"
+
+
+def _processes(chain) -> list:
+    """The confirmed parallel processes, or one process made of every row (None)."""
+    return [value for value, _ in chain.confirmed.streams] or [None]
+
+
+def _column_of(chain, process) -> str:
+    """The column of the measure of a process: the internal column the application made for it, or the measure."""
+    return dict(chain.confirmed.streams).get(process, chain.confirmed.measure)
+
+
+def _where(chain, process) -> str:
+    return "" if process is None else f" for `{chain.confirmed.stream_col}` = {process}"
+
+
+def _same(value, expected) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool) and isinstance(expected, (int, float))
+            and abs(value - expected) <= 1e-9 * max(1.0, abs(expected)))
+
+
+def _on(chain, process, values, groups=()) -> bool:
+    """A call reads the measure of `process`: one of `values` is its column (the internal column of the process, or
+    the measure without processes), or it reads the whole measure divided by the column of the processes."""
+    measure, stream = chain.confirmed.measure, chain.confirmed.stream_col
+    if process is None:
+        return measure in values
+    return _column_of(chain, process) in values or (measure in values and stream in groups)
+
+
+def _values(arguments: dict, columns=()) -> list:
+    return [*columns, *(value for value in arguments.values() if isinstance(value, str))]
+
+
+def _entries(chain, capabilities):
+    """The results of the register of these analyses, with their arguments and the columns they read."""
+    for entry in chain.results:
+        source = entry.get("source") or {}
+        if source.get("capability") in capabilities and "refused_by_the_tool" not in entry["item"]:
+            yield entry, source.get("arguments") or {}, source.get("columns") or []
+
+
+def _refusal(chain, test) -> str | None:
+    """The last refusal of a call that `test(capability, arguments)` accepts: its request and its reason."""
+    item = next((item for item in reversed(chain.refusals) if test(item["capability"], item["arguments"])), None)
+    return None if item is None else f"refused in {item['request']}: {item['reason']}"
+
+
+def _box(what: str, refs, refusal: str | None = None, other=()) -> dict:
+    refs = list(dict.fromkeys(refs))
+    return {"what": what, "status": TRUE if refs else REFUSED_BOX if refusal else EMPTY, "refs": refs,
+            "refusal": None if refs else refusal, "other": list(dict.fromkeys(other))}
+
+
+def _fitting_chart(chain) -> str:
+    """The control chart that fits the confirmed data (CONDIZIONI_DI_SUCCESSO, Measure 3, condition 2)."""
+    kind = _measure_kind(chain)
+    if kind == "yes_no":
+        return "p_chart"
+    if kind == "count":
+        return "c_chart"
+    return "xbar_r_chart" if chain.confirmed.view.get("rational_subgroups") else "imr_chart"
+
+
+def _chart_on(capability: str, arguments: dict, column: str) -> bool:
+    return any(arguments.get(name) == column for name in TIME_CHARTS.get(capability, ()))
+
+
+def step_boxes(chain, phase: str, index: int) -> list[dict]:
+    """The boxes of a step of Measure or Analyze. A step the confirmed Define rules out is closed by the application
+    and never judged; a step with no box (the synthesis) imposes nothing."""
+    measure, kind, view = chain.confirmed.measure, _measure_kind(chain), chain.confirmed.view
+    processes, boxes = _processes(chain), []
+    if phase == "Measure" and index == 0:
+        return [_box("the profile of the data", ["written by the application"]),
+                _box(f"the reliability of the measure as confirmed in Define: {view.get('measure_reliability')}",
+                     ["the confirmed Define"])]
+    if phase == "Measure" and index == 1:
+        facts = (view.get("facts_computed_by_python") or {}).get("whole_file") or {}
+        if kind == "yes_no" and facts.get("share_pct") is not None:
+            return [_box(f"the overall share of the value that counts of `{measure}`, with the number of units",
+                         [FACTS_REF])]
+        for process in processes:
+            refs = [entry["ref"] for entry, args, columns in _entries(chain, LOCATION_TOOLS)
+                    if _on(chain, process, _values(args, columns), (args.get("group_col"), args.get("group_col_2")))]
+            boxes.append(_box(f"the location and the variability of `{measure}`{_where(chain, process)}", refs))
+            if kind == "numeric":
+                refs = [entry["ref"] for entry, args, _ in _entries(chain, ("histogram_chart",))
+                        if _on(chain, process, [args.get("column")], [args.get("group_col")])]
+                boxes.append(_box(f"the shape of the distribution of `{measure}`{_where(chain, process)}", refs))
+        return boxes
+    if phase == "Measure" and index == 2:
+        fitting = _fitting_chart(chain)
+        for process in processes:
+            column = _column_of(chain, process)
+            refs = [entry["ref"] for entry, args, _ in _entries(chain, (fitting,)) if _chart_on(fitting, args, column)]
+            refusal = _refusal(chain, lambda cap, args: cap == fitting and _chart_on(cap, args, column))
+            boxes.append(_box(f"{CHART_WORDS[fitting]} of `{measure}`{_where(chain, process)}, in the confirmed time "
+                              "order", refs, refusal))
+        return boxes
+    if phase == "Measure" and index == 3:
+        low, high = chain.confirmed.limits
+        reference, event = chain.confirmed.reference, chain.confirmed.event
+        if kind != "yes_no" and (low is not None or high is not None):
+            limits = [(name, value) for name, value in (("lsl", low), ("usl", high)) if value is not None]
+            for process in processes:
+                column = _column_of(chain, process)
+
+                def fits(cap, args, column=column):
+                    return (cap == "normal_capability" and args.get("value_col") == column
+                            and all(_same(args.get(name), value) for name, value in limits))
+                refs = [entry["ref"] for entry, args, _ in _entries(chain, ("normal_capability",))
+                        if fits("normal_capability", args)]
+                boxes.append(_box(f"the capability of `{measure}`{_where(chain, process)} against the confirmed "
+                                  "limits", refs, _refusal(chain, fits)))
+        elif reference is not None:  # a test cannot be divided by process: on the whole measure, as the judge's text
+            def fits(cap, args):
+                if kind == "yes_no":
+                    return (cap == "one_proportion_test_dataset" and args.get("outcome_col") == measure
+                            and str(args.get("success_value")) == str(event) and _same(args.get("target_prop"), reference))
+                return (cap == "one_sample_ttest" and args.get("column") in chain.confirmed.measures()
+                        and _same(args.get("target"), reference))
+            refs = [entry["ref"] for entry, args, _ in _entries(chain, ("one_proportion_test_dataset", "one_sample_ttest"))
+                    if fits(entry["source"]["capability"], args)]
+            boxes.append(_box(f"the comparison of the level of `{measure}` with the confirmed target", refs,
+                              _refusal(chain, fits)))
+        return boxes
+    if phase == "Analyze" and index == DIFFERENCES_CRITERION:
+        pairs = view.get("pairs")
+        if pairs:
+            def fits(cap, args):
+                return cap in PAIRED_TOOLS and {args.get("before_col"), args.get("after_col")} == set(pairs.values())
+            refs = [entry["ref"] for entry, args, _ in _entries(chain, PAIRED_TOOLS) if fits(entry["source"]["capability"], args)]
+            return [_box(f"`{measure}` before and after, compared as pairs", refs, _refusal(chain, fits))]
+        for condition in chain.grouped:
+            def fits(cap, args, condition=condition):
+                fields = COMPARISON_TOOLS.get(cap)
+                return bool(fields) and args.get(fields[0]) == measure and args.get(fields[1]) == condition
+            refs = [entry["ref"] for entry, args, _ in _entries(chain, tuple(COMPARISON_TOOLS))
+                    if fits(entry["source"]["capability"], args)]
+            boxes.append(_box(f"`{measure}` compared between the groups of `{condition}` on the whole file, with the "
+                              "size and the significance of the differences", refs, _refusal(chain, fits)))
+        return boxes
+    if phase == "Analyze" and index == TOGETHER_CRITERION:
+        stream = chain.confirmed.stream_col
+        grouped = chain.grouped
+        pairs = ([(stream, other) for other in grouped if other != stream] if stream in grouped
+                 else [(a, b) for i, a in enumerate(grouped) for b in grouped[i + 1:]])
+        for pair in pairs:
+            def fits(cap, args, pair=pair):
+                if kind == "yes_no":
+                    return (cap == "grouped_numeric_summary" and args.get("label_col") == measure
+                            and {args.get("group_col"), args.get("group_col_2")} == set(pair))
+                return (cap == "two_way_anova" and args.get("response_col") == measure
+                        and {args.get("factor_a"), args.get("factor_b")} == set(pair)
+                        and args.get("include_interaction") is not False)
+            refs = [entry["ref"] for entry, args, _ in _entries(chain, ("two_way_anova", "grouped_numeric_summary"))
+                    if fits(entry["source"]["capability"], args)]
+            boxes.append(_box(f"`{measure}` read on `{pair[0]}` and `{pair[1]}` together, with their interaction", refs,
+                              _refusal(chain, fits)))
+        return boxes
+    if phase == "Analyze" and index == SHAPE_CRITERION:
+        for condition in chain.conditions["numeric"]:
+            for process in processes:
+                def fits(cap, args, condition=condition, process=process):
+                    if cap == "scatter_chart":
+                        return args.get("x_col") == condition and _on(chain, process, [args.get("y_col")],
+                                                                      [args.get("group_col")])
+                    return (cap == "simple_linear_regression" and process is None and args.get("x_col") == condition
+                            and args.get("y_col") == measure)
+                refs = [entry["ref"] for entry, args, _ in _entries(chain, ("scatter_chart", "simple_linear_regression"))
+                        if fits(entry["source"]["capability"], args)]
+                boxes.append(_box(f"the shape of the relation of `{measure}` with `{condition}`"
+                                  f"{_where(chain, process).replace(' for ', ' within ')}", refs, _refusal(chain, fits)))
+        return boxes
+    if phase == "Analyze" and index == SELECTION_CRITERION:
+        selection = chain.selection or {}
+        refs = [selection["ref"]] if selection.get("status") == "done" else []
+        refusal = selection.get("reason") if selection.get("status") == "refused" else None
+        names = ", ".join(f"`{name}`" for name in chain.causes)
+        return [_box(f"the multiple regression with the selection of the columns: `{measure}` against every condition "
+                     f"({names})", refs, refusal)]
+    return []
+
+
+def step_budget(chain, phase: str, index: int) -> int:
+    """The requests of a step (user decision of 9 December 2026): the analyses it needs, as its boxes count them, plus
+    SPARE_REQUESTS. A chart, a capability or a relation divided by process is one analysis for every process (the
+    application divides it), so those boxes count once per process; 0 for a step without analyses."""
+    if not CRITERION_TOOLS[phase][index]:
+        return 0
+    boxes = step_boxes(chain, phase, index)
+    divided = (phase == "Measure" and index in (1, 2, 3)) or (phase == "Analyze" and index == SHAPE_CRITERION)
+    needed = len(boxes) // len(_processes(chain)) if divided else len(boxes)
+    return max(1, needed) + SPARE_REQUESTS
+
+
+def phase_requests(chain) -> int:
+    """The exchanges of the phase: the sum of the requests of its open steps (no fixed share any more)."""
+    return sum(step_budget(chain, chain.phase, index) for index, state in enumerate(chain.states) if state is None)
+
+
+def box_line(chain, box: dict) -> str:
+    """One line of a box, as the judge reads it."""
+    if box["status"] == TRUE:
+        line = f"true · {box['what']}: {', '.join(box['refs'])}"
+    elif box["status"] == REFUSED_BOX:
+        line = f"refused · {box['what']}: {box['refusal']}"
+        if box["other"]:
+            line += f"; a chart of another kind, which counts with this refusal as its reason: {', '.join(box['other'])}"
+    else:
+        line = f"not in the register · {box['what']}"
+    return chain.confirmed.conceal(line)
+
+
+# --- the lines Python computes from the register: limits, reliability, where to look first, verdicts (steps D, E) ---
+
+def _number(value) -> str:
+    return "n/a" if value is None else f"{value:.3g}"
+
+
+def _records(table) -> list[dict]:
+    """The rows of a table as `_result_for_model` gives it: a list of rows, or the compact form."""
+    if isinstance(table, dict):
+        columns = table.get("columns") or []
+        return [dict(zip(columns, row)) for row in table.get("rows") or []]
+    return [row for row in table or [] if isinstance(row, dict)]
+
+
+def _process_of(chain, column) -> object:
+    return next((value for value, name in chain.confirmed.streams if name == column), None)
+
+
+def limit_comparisons(chain) -> list[dict]:
+    """The mean of the measure against each confirmed limit, from every capability analysis of the register on the
+    confirmed limits, and the level against the confirmed target: the sign is computed here, never by a model
+    (PIANO_ACCORTEZZE.md, step D; proposal `report.py`). One entry per process and limit, the latest result."""
+    out = {}
+    low, high = chain.confirmed.limits
+    reference = chain.confirmed.reference
+    for entry in chain.results:
+        source = entry.get("source") or {}
+        cap, args = source.get("capability"), source.get("arguments") or {}
+        metrics = entry["item"].get("key_metrics") or {}
+        if cap == "normal_capability" and args.get("value_col") in chain.confirmed.measures():
+            value = metrics.get("mean")
+            for side, name, limit in (("lower", "lsl", low), ("upper", "usl", high)):
+                if limit is not None and _same(args.get(name), limit) and _same(value, value):
+                    process = _process_of(chain, args["value_col"])
+                    out[(process, side)] = {"ref": entry["ref"], "process": process, "what": "mean", "value": value,
+                                            "side": side, "limit": limit}
+        elif reference is not None and cap in ("one_sample_ttest", "one_proportion_test_dataset"):
+            value = metrics.get("sample_mean" if cap == "one_sample_ttest" else "observed_proportion")
+            target = args.get("target" if cap == "one_sample_ttest" else "target_prop")
+            if _same(target, reference) and _same(value, value):
+                out[(None, "target")] = {"ref": entry["ref"], "process": None, "what": "level", "value": value,
+                                         "side": "target", "limit": reference}
+    for item in out.values():
+        item["sign"] = "<" if item["value"] < item["limit"] else ">" if item["value"] > item["limit"] else "="
+    return list(out.values())
+
+
+def limits_text(chain) -> str:
+    """The comparisons with the confirmed limits or target, one paragraph each process. English: the page translates
+    it. Empty without such a result."""
+    from src.agent.dmaic_auto import texts as T
+
+    lines = {}
+    for item in limit_comparisons(chain):
+        where = (T.FACTS["whole"] if item["process"] is None
+                 else T.FACTS["process"].format(stream=chain.confirmed.stream_col, value=item["process"]))
+        head = lines.setdefault(item["process"], [T.LIMITS["head"].format(
+            where=where, ref=item["ref"], what=T.LIMITS[item["what"]], col=chain.confirmed.measure,
+            value=figure(item["value"]))])
+        head.append(T.LIMITS[f"{item['side']}{item['sign']}"].format(value=figure(item["value"]),
+                                                                       limit=figure(item["limit"])))
+    return "\n\n".join(parts[0] + " " + "; ".join(parts[1:]) + "." for parts in lines.values())
+
+
+def reliability_text(chain) -> str:
+    """The reliability of the measure as confirmed in Define (never «reliable» unless the person confirmed it)."""
+    from src.agent.dmaic_auto import texts as T
+
+    said = chain.confirmed.view.get("measure_reliability")
+    key = "adequate" if said == RELIABILITY_VIEW["adequate"] else "not_verified"
+    return T.RELIABILITY[key].format(col=chain.confirmed.measure)
+
+
+def where_order(chain) -> list[dict]:
+    """The conditions that hold in the selection, by the share of the variability each adds (`r_squared_added`):
+    largest first (PIANO_ACCORTEZZE.md, decision 5)."""
+    selection = chain.selection or {}
+    if selection.get("status") != "done":
+        return []
+    rows = [row for row in selection.get("candidates") or [] if row.get("reading") == "holds" and row.get("column")]
+    return sorted(rows, key=lambda row: -(row.get("r_squared_added") or 0))
+
+
+def where_text(chain) -> str:
+    """Where to look first, in the order of importance computed from the selection. English: translated at the end."""
+    from src.agent.dmaic_auto import texts as T
+
+    rows = where_order(chain)
+    if not rows:
+        return ""
+    names = "; ".join(T.WHERE["item"].format(col=row["column"], r2=_number(row.get("r_squared_added")))
+                      for row in rows)
+    return T.WHERE["head"].format(ref=chain.selection["ref"], y=chain.confirmed.measure) + " " + names + ". " \
+        + T.WHERE["association"]
+
+
+def capability_lines(chain) -> list[str]:
+    """For each capability analysis on the confirmed limits (the latest of each process), two lines computed here: the
+    values outside the limits, with their share in percent, and where the mean lies against the middle of the limits,
+    in units of the measure, in standard deviations and in percent of the tolerance (10 December 2026: the judge wrote
+    1.6% for 1599 ppm, and «centred» for a mean 0.79 standard deviations below the middle)."""
+    low, high = chain.confirmed.limits
+    measure, latest = chain.confirmed.measure, {}
+    for entry in chain.results:
+        source = entry.get("source") or {}
+        args = source.get("arguments") or {}
+        if (source.get("capability") == "normal_capability" and args.get("value_col") in chain.confirmed.measures()
+                and _same(args.get("lsl"), low) and _same(args.get("usl"), high)):
+            latest[_process_of(chain, args["value_col"])] = entry
+    lines = []
+    for process, entry in latest.items():
+        metrics = entry["item"].get("key_metrics") or {}
+        where = "" if process is None else f", `{chain.confirmed.stream_col}` = {process}"
+        n, outside = metrics.get("n"), metrics.get("observed_outside_limits")
+        if isinstance(n, (int, float)) and n > 0 and isinstance(outside, (int, float)):
+            lines.append(f"{entry['ref']}: values of `{measure}`{where} outside the confirmed limits: {outside:g} of "
+                         f"{n:g} ({100 * outside / n:.2f}%): {metrics.get('observed_below_lsl', 0):g} below the lower "
+                         f"limit, {metrics.get('observed_above_usl', 0):g} above the upper limit")
+        mean, sd = metrics.get("mean"), metrics.get("mean_offset_from_center_sd")
+        if low is not None and high is not None and high > low and isinstance(mean, (int, float)):
+            middle, gap = (low + high) / 2, mean - (low + high) / 2
+            side = "below" if gap < 0 else "above" if gap > 0 else "at"
+            spread = (f", {abs(sd):.2f} standard deviations" if isinstance(sd, (int, float)) else "")
+            lines.append(f"{entry['ref']}: mean of `{measure}`{where}: {figure(mean)}, {figure(abs(gap))} {side} the "
+                         f"middle of the limits {figure(middle)}{spread}, {100 * abs(gap) / (high - low):.1f}% of the "
+                         "tolerance")
+    return lines
+
+
+def verdict_lines(chain) -> list[str]:
+    """The verdicts of the register in one line each, written by Python, for the check of the synthesis (decision 6):
+    the reliability of the measure, the comparisons with the limits, each chart with or without signals, the reading of
+    each condition in the selection, and what each comparison between groups, reading together and relation found."""
+    measure, lines = chain.confirmed.measure, [reliability_text(chain)]
+    for item in limit_comparisons(chain):
+        where = "" if item["process"] is None else f", `{chain.confirmed.stream_col}` = {item['process']}"
+        word = {"lower": "the lower limit", "upper": "the upper limit", "target": "the target"}[item["side"]]
+        lines.append(f"{item['ref']}: {item['what']} of `{measure}`{where}: {figure(item['value'])} {item['sign']} "
+                     f"{figure(item['limit'])} ({word})")
+    lines += capability_lines(chain)
+    for entry in chain.results:
+        source, item = entry.get("source") or {}, entry["item"]
+        cap, metrics = source.get("capability"), item.get("key_metrics") or {}
+        head = f"{entry['ref']}: {item['analysis']}"
+        if cap in TIME_CHARTS and isinstance(metrics.get("violations_total"), (int, float)):
+            count = metrics["violations_total"]
+            lines.append(f"{head}: {'no signal' if not count else f'{count:g} signals'}")
+        elif cap == "scatter_chart":
+            groups = [f"within {row.get('group')}: {row.get('shape') or 'shape not stated'}, r {_number(row.get('r'))}"
+                      for row in _records((item.get("tables") or {}).get("group_fit"))]
+            lines.append(f"{head}: all together {metrics.get('reading') or 'shape not stated'}"
+                         + (f"; {'; '.join(groups)}" if groups else ""))
+        elif cap == "two_way_anova":
+            terms = [f"{row.get('label') or row.get('term')}: "
+                     f"{'significant' if row.get('decision') == 'Reject H0' else 'not significant'}"
+                     for row in _records((item.get("tables") or {}).get("decisions"))]
+            lines.append(f"{head}: " + "; ".join(terms) + (f"; lines {metrics['lines_reading']}"
+                                                          if metrics.get("lines_reading") else ""))
+        elif cap in (*COMPARISON_TOOLS, *PAIRED_TOOLS, "simple_linear_regression") and "p_value" in metrics:
+            significant = metrics.get("decision") == "Reject H0" if metrics.get("decision") else None
+            word = {True: "significant difference", False: "no significant difference", None: "p-value"}[significant]
+            lines.append(f"{head}: {word} (p-value {_number(metrics.get('p_value'))})")
+    selection = chain.selection or {}
+    if selection.get("status") == "done":
+        for row in selection.get("candidates") or []:
+            others = ", ".join(f"`{name}`" for name in row.get("not_separable_from") or [])
+            reading = {"holds": "holds", "does_not_hold": "does not hold",
+                       "not_separable": f"not separable from {others}",
+                       "not_estimable": "not estimable"}.get(row.get("reading"), str(row.get("reading")))
+            lines.append(f"{selection['ref']}: `{row.get('column')}` in the selection of the columns: {reading}")
+    return [chain.confirmed.conceal(line) for line in lines]
+
+
+CHECK_TEXT = """You compare a text written for a person with the results of an assessment, which the application wrote
+one per line. Answer contradicts true only when a sentence of the text says the opposite of a line:
+- a value above a limit or a target that a line puts below it, or the other way round;
+- a relation, a difference, a signal or an interaction where a line says there is none or that the shape is not
+  clear, or the other way round;
+- two columns said not separable when a line says it of another pair, or what a line says of one column given to
+  another column;
+- the measure or the data called reliable, or trustworthy, when a line says that the reliability of the measure was not
+  verified.
+A sentence that only explains, leaves something out or is more cautious than a line does not contradict it.
+sentence: the sentence of the text that contradicts a line, word for word as it is in the text; empty when contradicts
+is false.
+line: the line it contradicts, word for word as it is in lines_of_the_application; empty when contradicts is false.
+Before answering true, read the line again next to the sentence: they must say opposite things about the same
+quantity, the same columns and the same process.
+
+Examples, from other cases
+- line «r4: mean of `torque_nm`, `station` = 2: 11.8 < 12 (the lower limit)»; text «La stazione 2 ha una coppia media
+  di 11,8 Nm, sopra il limite inferiore di 12 Nm.» → contradicts true; sentence: that sentence; line: that line.
+- line «r9: Scatter chart (`wait_min`, `staff_on_shift`): all together not clear»; text «Wait time drops steadily as
+  more staff are on shift.» → contradicts true.
+- line «r6: mean of `fill_g`, `nozzle` = 3: 248.2 > 245 (the lower limit)»; text «La buse 3 remplit en moyenne
+  248,2 g, moins que les buses 1 et 2.» → contradicts false: the line says nothing of the other nozzles.
+- line «Reliability of the measure `weight_g`: not verified»; text «Les pesées sont fiables : on peut s'appuyer sur
+  ces chiffres.» → contradicts true.
+- lines «r12: `supplier` in the selection of the columns: holds», «r12: `operator` in the selection of the columns:
+  not separable from `shift`»; text «El proveedor es lo que más pesa; el operador y el turno no se pueden separar.»
+  → contradicts false; sentence empty."""
+
+
+class SynthesisCheck(BaseModel):
+    """The answer of the check of the synthesis (decision 6): whether it contradicts a line, and the sentence."""
+    model_config = ConfigDict(extra="ignore")
+    contradicts: bool = Field(description="True only when a sentence of the text says the opposite of a line.")
+    sentence: str = Field(default="", description="The sentence of the text that contradicts a line, word for word; "
+                                                  "empty when contradicts is false.")
+    line: str = Field(default="", description="The line of the application it contradicts, word for word; empty when "
+                                              "contradicts is false.")
+
+    @field_validator("sentence", "line", mode="before")
+    @classmethod
+    def _sentence(cls, value):
+        return _text(value)
+
+
+def check_synthesis(chain, model, text: str) -> dict:
+    """One call of a model: the verdict lines of Python and the synthesis; it answers whether the synthesis contradicts
+    a line, with the sentence. The application's structured output; what was asked and read is kept in
+    `Chain.checks`."""
+    from langchain_core.messages import HumanMessage, SystemMessage
+    from src.agent.llm_factory import invoke_structured
+
+    lines = verdict_lines(chain)
+    payload = {"lines_of_the_application": lines, "text": text}
+    messages = [SystemMessage(content=CHECK_TEXT),
+                HumanMessage(content=json.dumps(payload, ensure_ascii=False, indent=1))]
+    try:
+        form = invoke_structured(model, SynthesisCheck, messages)
+        record = {"valid": True, **form.model_dump()}
+        if record["contradicts"]:  # P3: a contradiction counts only with its line and its sentence, both as given
+            plain = lambda value: " ".join(str(value).split()).strip(" «»\"'")
+            line = next((item for item in lines if plain(item) == plain(record["line"])), None)
+            record["grounded"] = line is not None and bool(plain(record["sentence"])) and \
+                plain(record["sentence"]) in " ".join(text.split())
+            if line is not None:
+                record["line"] = line
+    except Exception as exc:
+        record = {"valid": False, "error": _short(f"{type(exc).__name__}: {exc}", REASON_CHARS)}
+    chain.checks.append({"lines": lines, "text": text, **record})
+    return record
+
+
+def program_lines(chain, refs) -> list[str]:
+    """The lines written by the program (`verdict_lines`) of the results `refs`, in the order of the register."""
+    wanted = {ref for ref in refs}
+    return [line for line in verdict_lines(chain) if line.split(":", 1)[0] in wanted]
+
+
+def _status(state: str) -> str:
+    """The status of a step as the application recorded it: the head of its state, without the judge's reading;
+    the whole state when the application wrote it (a step it closed, failed or never reached)."""
+    head = state.split(":", 1)[0].strip()
+    if head.startswith(("established on", "partial on", "answered on")):
+        return head
+    return _short(state, 700)
+
+
+def work_summary(chain) -> list[dict]:
+    """The work step by step for the synthesis (user decision of 9 December 2026): for each step of Measure and of
+    Analyze before the synthesis, its status, its results with the reading of the tool and the lines written by the
+    program, and the text the model wrote for the person at that step, marked as such."""
+    records = list(chain.step_records)
+    if chain.phase == "Analyze":
+        records += [{"phase": "Analyze", "index": i, "step": CRITERIA["Analyze"][i],
+                     "state": chain.states[i] or "not reached", "text": chain.for_person.get(i, "")}
+                    for i in range(len(CRITERIA["Analyze"])) if i != SYNTHESIS_CRITERION]
+    out = []
+    for record in records:
+        if record["phase"] == "Analyze" and record["index"] == SYNTHESIS_CRITERION:
+            continue
+        here = [record["phase"], record["index"]]
+        entries = [entry for entry in chain.results if here in entry.get("steps", [])]
+        lines = program_lines(chain, [entry["ref"] for entry in entries])
+        results = [{"ref": entry["ref"], "analysis": entry["item"].get("analysis"),
+                    "reading_of_the_tool": entry["item"].get("found"),
+                    "lines_written_by_the_program": [line for line in lines
+                                                     if line.split(":", 1)[0] == entry["ref"]]}
+                   for entry in entries]
+        item = {"phase": record["phase"], "step": record["step"], "status": _status(record["state"]),
+                "results": results}
+        if record["text"]:
+            item["text_written_by_the_model"] = record["text"]
+        out.append(chain.confirmed.conceal(item))
+    return out
+
+
+def where_stopped(chain, work: list[dict]) -> dict:
+    """Which steps were not completed (failed, not reached, stopped), and the next phase of DMAIC."""
+    open_steps = [f"{item['phase']} {item['step']}: {item['status']}" for item in work
+                  if not item["status"].startswith(("established", "partial", "answered"))]
+    return {"steps_not_completed": open_steps,
+            "next_phase_of_dmaic": "Improve" if not open_steps else
+            "complete first the steps not completed, then Improve"}
+
+
 def _measure_results(chain, page, work):
     if chain.phase == "Measure":
         baseline.collect(chain.measure_results, work, page["agent_artifacts"], page["agent_evidence"],
                          chain.confirmed.revision)
 
-def chat(chain, page, message, model, ports, heading):
-    """Keep the displayed attribution apart from the message the chat acts on."""
+
+def _forced_turn(page, message, calls, model, ports, confirmed, tools):
+    """The calls of the required step through the same gates as a button of the chat (`run_conversation` with
+    `forced`): no decision of the model, every validation as usual, the model writes the explanation."""
+    from src.agent.conversation import _publish, _session, run_conversation
+
+    work = run_conversation(message, page.get("data"), model, session=_session(page), evidence=page["agent_evidence"],
+                            tables=page["agent_tables"], artifacts=page["agent_artifacts"],
+                            dataset_name=page.get("file_name") or "dataset", ports=ports,
+                            report_items=page.get("report_items"), forced=calls, confirmed_define=confirmed,
+                            tools=tools)
+    return _publish(page, work)
+
+
+def outcome_form(chain, model, message: str, answer: str) -> dict:
+    """The chat answered a question of the assessment without running an analysis: the same model fills the outcome
+    form once (`OUTCOME_FORM`, `ExchangeOutcome`), with the provider-agnostic structured output of the application. Its
+    text is never shown. Returns what was asked and read: `valid` False when the answer could not be read as the form."""
+    from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+    from src.agent.llm_factory import invoke_structured
+
+    register = [f"{entry['ref']}: {entry['item']['analysis']}" for entry in chain.results]
+    messages = [SystemMessage(content=json.dumps({"results_of_this_assessment": register}, ensure_ascii=False)),
+                HumanMessage(content=message), AIMessage(content=answer or ""), HumanMessage(content=OUTCOME_FORM)]
+    try:
+        form = invoke_structured(model, ExchangeOutcome, messages)
+    except Exception as exc:
+        return {"valid": False, "error": _short(f"{type(exc).__name__}: {exc}", REASON_CHARS)}
+    return {"valid": True, **form.model_dump()}
+
+
+def _refused_calls(work: dict) -> list[dict]:
+    """The calls of a turn the application or a tool refused, each with its analysis, its arguments and the reason
+    (an issue of the gates or of the run that names its step). What the chat wrote is never read here."""
+    plan, arguments = work.get("plan"), work.get("step_arguments") or {}
+    if plan is None:
+        return []
+    steps = {step.step_id: step for step in plan.steps}
+    out = []
+    for issue in work.get("validation_errors") or []:
+        step = steps.get(issue.get("step_id")) if isinstance(issue, dict) else None
+        if step is not None and issue.get("message"):
+            out.append({"capability": step.capability_id, "arguments": dict(arguments.get(step.step_id) or {}),
+                        "reason": _short(issue["message"].replace("**", ""), REASON_CHARS)})
+    return out
+
+
+def questions(chain) -> int:
+    """The questions of the phase so far: a line «qN: …», never the answer «yes» given within a question."""
+    return sum(bool(re.match(r"q\d+: ", line)) for line in chain.requests)
+
+
+def chat(chain, page, message, model, ports, heading, *, opening=False, forced=None, label=None) -> bool:
+    """Keep the displayed attribution apart from the message the chat acts on. The register keeps the results and one
+    line for the request; True when the assistant did not answer and nothing was run. `forced`: the calls of the
+    required step, run without a decision of the model. Every chat call of the message has the analyses of the
+    current criterion (`Chain.tool_ids`), never a selection by the words of the message. What came of the message is
+    one of five outcomes (PROMPT_GIUDICE_E_DOMANDE.md, second version): analyses run (shown with the chat's
+    commentary, as in the chat); analyses refused by the application (its reason, as in the chat); too many analyses
+    in one question, after the expansion by process (a fixed line with the number); and, when the chat answered
+    without running analyses, the outcome form: not possible in this step (a fixed line with its reason) or already
+    done with a reference of the register (a fixed line with it). An invalid form or a reference not in the register:
+    the fixed line «no analysis was run». A fixed line takes the place of the chat's text, also in its own history."""
+    from src.agent.conversation import _session
+    from src.agent.dmaic_auto import texts as T
+    from src.agent.dmaic_auto.screen import say
+
     page["agent_messages"].append({"role": "user", "content": f"{heading}\n\n{message}"})
-    confirmed = chain.define_context()
-    work = run_conversation_turn(page, message, model, ports, confirmed_define=confirmed)
+    confirmed, tools = chain.chat_define(), chain.tool_ids
+    work = (_forced_turn(page, message, forced, model, ports, confirmed, tools) if forced is not None else
+            run_conversation_turn(page, message, model, ports, confirmed_define=confirmed, tools=tools))
+    hide = chain.confirmed.conceal  # the internal columns of the parallel processes, as their readable titles
+    shown_at = len(page["agent_messages"]) - 1  # the answer of this turn, as the chat shows it
+    failed = bool(work.get("provider_failed"))
     options, token = pending_choices(page, ports)
     answer = work.get("final_response") or ""
-    run, issues, started = found(work), work.get("validation_errors", []), []
+    run, issues = found(work, chain.confirmed), hide(work.get("validation_errors", []))
+    refused_calls = _refused_calls(work)
+    limit = work.get("batch_limit")  # the application's limit of five analyses, counted after the expansion
+    expansions = list(work.get("process_expansion") or [])
+    analysed = bool(work.get("plan") or run or issues)  # the chat called analyses: run, proposed or refused
+    started = ([named(step, chain.confirmed) for step in work["plan"].steps]
+               if forced is not None and work.get("plan") else [])
     ids = list(work.get("artifact_ids", {}).values())
     page["agent_artifacts"].kept.update(ids)
     _measure_results(chain, page, work)
     choices = dict(options)
-    if "run" in choices and "two_sided" not in choices:
-        started = [named(step) for step in work["plan"].steps] if work.get("proposal") else []
-        work = run_conversation_decision_turn(page, "run", token, model, ports, confirmed_define=confirmed)
-        run, issues = [*run, *found(work)], work.get("validation_errors", [])
+    proposed = [step.capability_id for step in work["plan"].steps] if work.get("proposal") and work.get("plan") else []
+    outside = [name for name in dict.fromkeys(proposed) if name not in tools]
+    if forced is None and "run" in choices and "two_sided" not in choices and outside:
+        issues = [*issues, {"message": "the proposal has analyses that are not part of this step: "
+                                      + ", ".join(outside)}]
+        started = [named(step, chain.confirmed) for step in work["plan"].steps]
+    elif forced is None and "run" in choices and "two_sided" not in choices:
+        started = [named(step, chain.confirmed) for step in work["plan"].steps] if work.get("proposal") else []
+        work = run_conversation_decision_turn(page, "run", token, model, ports, confirmed_define=confirmed, tools=tools)
+        run, issues = [*run, *found(work, chain.confirmed)], hide(work.get("validation_errors", []))
+        refused_calls += _refused_calls(work)
+        limit = limit or work.get("batch_limit")
+        expansions += work.get("process_expansion") or []
         ids.extend(work.get("artifact_ids", {}).values())
         page["agent_artifacts"].kept.update(ids)
         _measure_results(chain, page, work)
         answer = work.get("final_response") or answer
+        failed = bool(work.get("provider_failed"))
     reasons = list(dict.fromkeys(" ".join(item["message"].replace("**", "").split())
                                  for item in issues if item.get("message")))
-    not_run = ([f"{name}. Reason: not run; the application stopped the whole batch because: " + " ".join(reasons)
-                for name in started] if started and reasons and not run else reasons)
-    chain.facts = merged(chain.facts, {"run": run, "not_run": not_run})
+    because = _short(" ".join(reasons), REASON_CHARS)
+    chain.because = " ".join(reasons)
+    not_run = ([f"not run: {'; '.join(started)}; the application stopped the whole batch because: {because}"]
+               if started and reasons and not run else [f"not run: {because}"] if reasons else [])
+    new, again = chain.record(run)
+    fixed, form, approved = None, None, []
+    if failed and not run:
+        kind, outcome = NO_ANSWER, [SILENT]
+    elif run:
+        kind = ANALYSES
+        outcome = [*([f"new results {', '.join(new)}"] if new else []),
+                   *([f"the same results again: {', '.join(again)}"] if again else []),
+                   *not_run, *([SILENT] if failed else [])] or ["no result"]
+    elif limit:
+        kind = TOO_MANY
+        asked = limit.get("asked", limit["requested"])
+        divided = (f" ({asked} asked; each chart over time and each capability on the measure runs once for each "
+                   f"process, so they became {limit['requested']})" if asked != limit["requested"] else "")
+        outcome = [f"too many analyses: the question asked for {limit['requested']}{divided}, at most {limit['limit']}"]
+        fixed = (say(page, T.PAGE["step_too_many_divided"], n=limit["requested"], asked=asked,
+                     k=len(chain.confirmed.streams)) if divided
+                 else say(page, T.PAGE["step_too_many"], n=limit["requested"]))
+    elif reasons:
+        kind, outcome = REFUSED, [f"refused by the application: {because}"]
+    elif analysed:
+        kind, outcome = ANALYSES, ["no result"]
+    else:
+        form = outcome_form(chain, model, message, answer)
+        known = {entry["ref"] for entry in chain.results}
+        reason = " ".join(str(form.get("reason") or "").split())
+        written = re.findall(r"[rR](\d+)", str(form.get("ref") or ""))
+        cited = ([ref for ref in dict.fromkeys(f"r{number}" for number in written) if ref in known]
+                 if form.get("outcome") == OUTCOME_DONE else [])
+        approved = (prepared_proposal(page, model, tools, chain.confirmed)
+                    if form.get("valid") and form.get("outcome") == OUTCOME_PROCEED and label is None
+                    and forced is None else [])
+        if approved:
+            # the chat proposed analyses: they are prepared as calls of this step only and the application approves
+            # exactly those, once, as the button would (user decision of 9 December 2026); never a «yes» without them
+            kind = ASKS_TO_PROCEED
+            outcome = ["proposed analyses; the application approved them once: "
+                       + ", ".join(call["name"] for call in approved)]
+        elif form.get("valid") and form.get("outcome") == OUTCOME_NOT_POSSIBLE:
+            kind, outcome = NOT_POSSIBLE_HERE, [f"not possible in this step: {reason}"]
+            fixed = say(page, T.PAGE["step_not_possible"], reason=reason)
+        elif form.get("valid") and cited:
+            kind, outcome = DONE_BEFORE, [f"already done: {', '.join(cited)}"]
+            fixed = say(page, T.PAGE["step_already_done"], refs=", ".join(cited))
+        else:
+            why = ("the outcome form could not be read" if not form.get("valid") else
+                   "the outcome form cited no reference of the register" if form.get("outcome") == OUTCOME_DONE else
+                   "the analyses it proposed could not be prepared as analyses of this step"
+                   if form.get("outcome") == OUTCOME_PROCEED else "the outcome form was not usable")
+            kind, outcome = TEXT_ONLY, [f"no analysis was run ({why})"]
+            fixed = say(page, T.PAGE["step_no_analysis"])
+    if fixed is not None:  # the chat's text is not shown, nor kept in its history: the fixed line takes its place
+        page["agent_messages"][shown_at]["content"] = fixed
+        history = _session(page).messages
+        if history and history[-1].get("role") == "assistant":
+            history[-1]["content"] = fixed
+    proceed = kind == ASKS_TO_PROCEED
+    label = label or ("opening, the person's words" if opening
+                      else f"q{questions(chain) + 1}")
+    if forced is not None and not label.endswith(")"):
+        label += " (the application, required step)"
+    chain.requests.append(f"{label}: «{_short(message, REQUEST_CHARS)}» → " + "; ".join(outcome))
+    chain.refusals += [{**item, "phase": chain.phase, "step": CRITERIA[chain.phase][chain.current], "request": label}
+                       for item in refused_calls]
+    chain.exchanges.append({"phase": chain.phase, "step": CRITERIA[chain.phase][chain.current], "request": label,
+                            "outcome": kind, "detail": "; ".join(outcome),
+                            **({"process_expansion": expansions} if expansions else {}),
+                            **({"batch_limit": limit} if limit else {}),
+                            **({"outcome_form": form} if form is not None else {}),
+                            **({"shown_line": fixed} if fixed else {})})
     chain.artifact_ids.extend(ids)
-    chain.assistant_text = answer
+    if proceed:  # the approved analyses run in the same question, through the gates of a click
+        return chat(chain, page, say(page, T.PAGE["step_proceed"]), model, ports, heading, forced=approved,
+                    label=f"{label.split(' (')[0]} (the proposal approved by the application)")
+    return failed and not run
 
 
-def start(project, data, *, revision=None, period_columns=()):
-    sheet = project["sheet"]
+def check_selection(chain, data) -> None:
+    """At the start of Analyze, the checks of the selection tool on the measure and every possible cause, as its
+    parameter checks run before any calculation (`selection_tools.run_for_page`): «possible» is what they decide. A
+    refusal enters the register and closes the criterion as a limit; nothing else runs here."""
+    from src.agent.capability_registry import get_capability
+    from src.agent.validation import check_dataset_contract, resolve_parameters
+
+    capability = get_capability(SELECTION)
+    issues = check_dataset_contract(capability, data).errors
+    if not issues:
+        resolution = resolve_parameters(capability, chain.selection_arguments(), data)
+        issues = [] if resolution.valid else resolution.issues
+    if issues:
+        chain.refused("; ".join(dict.fromkeys(" ".join(str(getattr(i, "message", i)).replace("**", "").split())
+                                              for i in issues)))
+
+
+def required(chain, page, model, ports, heading) -> None:
+    """The required step made by the application in the conductor's place: the selection with every possible cause,
+    through the gates of the chat. When the gates stop it, their reason is the refusal."""
+    from src.agent.dmaic_auto import texts as T
+    from src.agent.dmaic_auto.screen import say
+
+    args = chain.selection_arguments()
+    text = say(page, T.PAGE["required_selection"], y=args["y_col"],
+               cols=", ".join(f"`{column}`" for column in args["x_cols"]))
+    silent = chat(chain, page, text, model, ports, heading, forced=[{"name": SELECTION,
+                                                                     "args": {**args, "_execute": True}}])
+    chain.left -= 1
+    if (chain.selection or {}).get("status") != "done":
+        chain.refused(chain.because or (SILENT if silent else "no result"))
+
+
+def start(project, data, *, revision=None, period_columns=(), streams=None):
+    """The chain of Measure and Analyze on the confirmed sheet. `streams`: {value of the parallel-process column: the
+    column of the measure Python added for it at the confirmation}."""
+    sheet, streams = project["sheet"], dict(streams or {})
     said = list(dict.fromkeys(s for s in [*project.get("answers", []), project.get("note", "")]
                              if s and s != project["first"]))
     person = {"question": project["first"], "said": said}
     states = [None] * len(CRITERIA["Measure"])
     states[0] = data_state(sheet, data)
-    view = define(sheet, project["first"], project.get("project_question"))
+    order_columns = tuple(column for column in (sheet.order_col, *period_columns) if column)
+    ordered = bool(order_columns or sheet.row_order)
+    if not ordered:
+        states[CRITERIA["Measure"].index("3. Stability")] = NO_ORDER_STATE
+    if isinstance(requirement(sheet), str):  # none confirmed
+        states[CRITERIA["Measure"].index("4. Capability")] = NO_REQUIREMENT_STATE
+    facts = python_facts(sheet, data, streams)
+    view = define(sheet, project["first"], project.get("project_question"), streams=streams, facts=facts,
+                  periods=period_columns, data=data)
     revision = revision or dataset_fingerprint(data, project.get("name") or "dataset")
     confirmed = ConfirmedDefine(revision, view, sheet.measure_col, sheet.specs or (None, None),
-                                sheet.reference_value, json_safe(sheet.event))
+                                sheet.reference_value, json_safe(sheet.event),
+                                order_mode="column" if order_columns else "row_order" if sheet.row_order else "none",
+                                order_columns=order_columns, stream_col=sheet.stream_col if streams else None,
+                                streams=tuple(json_safe(streams).items()), desired=sheet.desired is not None)
     x_roles = {name: {"role": column.role, "modifiable": column.modifiable,
                       **({"reading": column.reading} if column.reading else {})}
                for name, column in sheet.columns.items() if column.role in ("cause", "part_of_measure", "defect_type")}
-    order_columns = tuple(column for column in (sheet.order_col, *period_columns) if column)
-    return Chain(person, confirmed, x_roles, [], states, order_columns=order_columns)
+    causes = [name for name in sheet.role_columns("cause") if name in data.columns]
+    groups = [name for name in causes if sheet.columns[name].reading == "groups"
+              and pd.api.types.is_numeric_dtype(data[name]) and not pd.api.types.is_bool_dtype(data[name])]
+    chain = Chain(person, confirmed, x_roles, [], states, order_columns=order_columns, causes=causes, groups=groups,
+                  analyze_states=analyze_start(sheet, data, causes, ordered, streams),
+                  conditions=conditions(sheet, data), grouped=grouped_conditions(sheet, data, causes, streams),
+                  ordered=ordered)
+    chain.current = chain.first_open()
+    chain.left = phase_requests(chain)
+    chain.enter()
+    return chain
+
+
+def _columns(chain, page) -> list[str]:
+    """The columns of the person's table, with the columns added at the confirmation (the period columns and the
+    column of each parallel process): the only names a question of the conductor carries to the chat."""
+    data = page.get("data")
+    return [str(c) for c in data.columns] if data is not None else [chain.confirmed.measure]
+
+
+BASELINE_TEXT = ("The validated Measure baseline is in confirmed_define.measure_baseline. For the counts against the "
+                 "limits use confirmed_define.facts_computed_by_python, and treat any other quantity that no result of "
+                 "the register gives as not measured.")
+
+
+def guidance(chain, current, role: str) -> str:
+    """The system text of the judge (`role` «judge») or of the asker («asker»): the common part of the role, the
+    guidance on the confirmed Define, the line of the phase, the text of the current step for that role; the parallel
+    processes and, in Analyze, the Measure baseline when they apply."""
+    common, texts = (JUDGE_COMMON, JUDGE_TEXT) if role == "judge" else (ASK_COMMON, ASK_TEXT)
+    text = texts[chain.phase][current]
+    if text is None:
+        raise ValueError(f"no {role} text for {chain.phase} {CRITERIA[chain.phase][current]}")
+    parts = [common, DEFINE_GUIDANCE, PHASE_LINE[chain.phase], text]
+    if chain.confirmed.streams:
+        parts.append(STREAMS_TEXT)
+    if chain.phase == "Analyze":
+        parts.append(BASELINE_TEXT)
+    return "\n\n".join(part.strip("\n") for part in parts)
 
 
 def step(chain, page, model, ports, heading) -> bool:
-    """One conductor move. Only a write makes a chat exchange. True ends Analyze."""
-    phase, current = chain.phase, chain.current
-    names = CRITERIA[phase]
-    criteria = [{"criterion": name, **({"state": chain.states[i]} if chain.states[i] else {}),
-                 **({"current": True} if i == current else {})} for i, name in enumerate(names)]
-    payload = {"person": chain.person, "confirmed_define": chain.define_context().view,
-               "closed_phases": chain.closed_phases, "criteria": criteria,
-               "facts": chain.facts, "assistant_text": chain.assistant_text, "exchanges_left": chain.left}
-    with_specs = any(value is not None for value in chain.confirmed.limits)
-    separate_summary = phase == "Measure" and with_specs
-    schema = (MeasureTurn if chain.left else MeasureClose) if separate_summary else (Turn if chain.left else Close)
-    guidance = [COMMON, DEFINE_GUIDANCE, PHASE_TEXT[phase]]
-    if with_specs:
-        guidance.append("The application writes the specification comparison from validated observations. "
-                        "Leave judgments about meeting specifications and counts outside the limits out of your summary.")
-    if phase == "Analyze":
-        guidance.append("The validated Measure baseline is in confirmed_define.measure_baseline. Use its specification "
-                        "entry as the source for observed conformance and treat open quantities as unmeasured.")
-    messages = [("system", "\n".join(guidance)),
-                ("user", json.dumps(payload, ensure_ascii=False, indent=1))]
-    turn = None
-    for _ in range(2):
-        try:
-            runnable = model.with_structured_output(schema, method="function_calling")
-            turn = schema.model_validate(call_with_retry(lambda: runnable.invoke(messages), schema.__name__))
-            break
-        except Exception:
-            continue
-    if turn is not None:
-        target = min(getattr(turn, "serves", current + 1), len(names)) - 1
-        if target > current:
-            chain.states[current] = f"closed with this reading: {turn.reading}"
-            for skipped in range(current + 1, target):
-                chain.states[skipped] = "passed over without a reading"
-            chain.current = target
-        if turn.move == "write":
-            chat(chain, page, turn.message, model, ports, heading)
-            chain.left -= 1
+    """One call of the current step. The judge is called at the start of each step and after every exchange: it
+    declares the step done or says what is missing; then the asker writes a question in words (the application
+    composes the message to the chat). A step without questions (the columns together after the selection, the answer)
+    has only the judge. The application closes a step whose requests are used up as failed and ends the phase when no
+    step is open. Two answers in a row that are not usable stop the assessment as an error of the application. True
+    ends the assessment."""
+    phase = chain.phase
+    chain.moves += 1
+    if None in chain.states:
+        current = chain.current
+        if phase == "Analyze" and current == SELECTION_CRITERION and chain.selection is None:
+            required(chain, page, model, ports, heading)  # the application runs it before the judge reads it
             return False
-    summary = turn.message if turn is not None and not separate_summary else ""
-    if separate_summary and turn is not None and turn.qualitative is not None:
-        summary = "\n\n".join(part for part in turn.qualitative.model_dump().values() if part)
-    if summary:
-        chain.summaries.append(summary)
-        chain.closed_phases.append(f"{phase}. {summary}")
+        if chain.judge_due or not chain.writable:
+            _judge(chain, model, current)
+        else:
+            _ask(chain, page, model, ports, heading, current)
+        if chain.failed:
+            chain.stop_failed()
+            return True
+        if None in chain.states:
+            return False
+    if phase == "Analyze" and chain.selection is None:
+        chain.selection = {"status": "not_run", "ref": None, "reason": NOT_RUN_REASON}
+    chain.end()
     if phase == "Analyze":
         return True
     chain.finish_measure(page)
     chain.phase = "Analyze"
-    chain.states = [None] * len(CRITERIA["Analyze"])
-    chain.current = 0
-    chain.left = 2 * len(chain.states) + MARGIN
-    chain.facts = {"run": [], "not_run": []}
-    chain.assistant_text = ""
+    chain.states = list(chain.analyze_states)
+    chain.current = chain.first_open()
+    chain.left = phase_requests(chain)
+    chain.requests, chain.notice, chain.silent, chain.moves = [], None, 0, 0
+    if page.get("data") is not None:
+        check_selection(chain, page["data"])
+    if None in chain.states:
+        chain.current = chain.first_open()
+        chain.enter()
     return False
+
+
+ROLE_NAME = {"judge": "judgement", "asker": "question"}
+
+
+def _invalid(chain, entry: dict, why: str) -> None:
+    """An answer that is not usable: nothing reaches the chat and no request of the step is used; the next call of the
+    same role reads why. The second in a row stops the assessment as an error of the application."""
+    chain.invalid += 1
+    entry["outcome"] = f"invalid: {why}"
+    notice = (f"Your last answer was not usable: {why}. Nothing was sent to the assistant and no request of this step "
+              "was used.")
+    if entry.get("role") == "judge":
+        chain.judge_notice = notice
+    else:
+        chain.notice = notice
+    if chain.invalid >= INVALID_IN_A_ROW:
+        chain.failed = why
+        entry["outcome"] += "; second in a row: the assessment stopped as an error of the application"
+
+
+def _named(columns) -> list[str]:
+    """The column names of a question as the asker wrote them, without the backticks or spaces around a name."""
+    return list(dict.fromkeys(name.strip().strip("`").strip() for name in columns if name.strip().strip("`").strip()))
+
+
+def _answer(chain, model, schema, role: str, current, payload: dict, entry: dict):
+    """One call of the judge or of the asker; None when its answer could not be read as its form (invalid)."""
+    messages = [("system", guidance(chain, current, role)),
+                ("user", json.dumps(payload, ensure_ascii=False, indent=1))]
+    chain.log.append(entry)
+    try:
+        runnable = model.with_structured_output(schema, method="function_calling")
+        return schema.model_validate(call_with_retry(lambda: runnable.invoke(messages), schema.__name__))
+    except Exception as exc:
+        _invalid(chain, entry, f"the answer could not be read as the form of a {ROLE_NAME[role]} ("
+                 + _short(f"{type(exc).__name__}: {exc}", REASON_CHARS) + ")")
+        return None
+
+
+def _common(chain) -> dict:
+    return {"person": chain.person, "confirmed_define": chain.define_context().view, "closed_steps": chain.closed()}
+
+
+def _judge(chain, model, current) -> None:
+    """One call of the judge on the current step. Done: the application checks the references and the next step
+    begins; refused, its reason is what the asker reads as missing (on a step without questions, the judge reads it
+    and one declaration of the step is used). Missing: the asker is called with that text. When the step has no
+    request left, the application closes it as failed. The judge never receives the assistant's text."""
+    writable = chain.writable
+    synthesis = chain.phase == "Analyze" and current == SYNTHESIS_CRITERION
+    if synthesis:  # the synthesis reads the work step by step, never every result in full (decision of 9 December)
+        work = work_summary(chain)
+        payload = {**_common(chain), "reliability_of_the_measure": reliability_text(chain), "work": work,
+                   "where_the_work_stopped": where_stopped(chain, work),
+                   "requests": chain.step_requests(), "requests_left": chain.requests_left}
+    else:
+        here = [entry["ref"] for entry in chain.results if chain.of_current(entry)]
+        payload = {**_common(chain),
+                   "boxes": [box_line(chain, box) for box in step_boxes(chain, chain.phase, current)],
+                   "lines_written_by_the_program": program_lines(chain, here),
+                   "results": chain.judge_results(),
+                   "requests": chain.step_requests(), "requests_left": chain.requests_left}
+    if chain.judge_notice:
+        payload["notice"] = chain.judge_notice
+    chain.judge_notice = None  # a notice is read once
+    entry = {"role": "judge", "phase": chain.phase, "step": CRITERIA[chain.phase][current], "writable": writable}
+    turn = _answer(chain, model, judgement_schema(writable, synthesis), "judge", current, payload, entry)
+    if turn is None:
+        return
+    decision = getattr(turn, "decision", "done")  # the synthesis has no decision
+    entry.update(reading=turn.reading, decision=decision, state=getattr(turn, "state", None), refs=list(turn.refs),
+                 for_person=turn.for_person, missing=getattr(turn, "missing", None), ignored_fields=turn.ignored)
+    if why := missing(turn):
+        _invalid(chain, entry, why)
+        return
+    chain.invalid = 0
+    chain.last_reading = turn.reading
+    known = {item["ref"] for item in chain.results}
+    if synthesis and any(ref in known for ref in turn.refs) and _contradicted(chain, model, turn, entry, current):
+        return
+    if (chain.phase == "Analyze" and not synthesis and decision == "done" and turn.for_person.strip()
+            and not any(box["status"] == EMPTY for box in step_boxes(chain, chain.phase, current))
+            and _contradicted(chain, model, turn, entry, current)):  # P4: every text of Analyze for the person
+        return
+    if decision == "done":
+        if chain.judge(turn):
+            entry["outcome"] = "done accepted"
+            return
+        refusal, chain.notice = chain.notice, None
+        entry["outcome"] = f"done refused: {refusal}"
+        if writable:
+            chain.missing_text, chain.judge_due = refusal, False
+        else:
+            chain.judge_notice = refusal
+            chain.spend(False)  # one declaration of the step: a refused declaration cannot repeat for ever
+    else:
+        chain.missing_text, chain.judge_due = turn.missing.strip(), False
+        entry["outcome"] = "missing"
+    chain.spent()
+    if chain.states[current] is not None:
+        entry["outcome"] += f"; the step {FAILED}: no request left"
+
+
+def _contradicted(chain, model, turn, entry: dict, current: int) -> bool:
+    """The check of a text for the person against the verdict lines of Python (decision 6; ANALISI_PROVA_ACCORTEZZE.md,
+    P3 and P4: the synthesis and every other text of Analyze). It counts only with the line it contradicts, found among
+    the lines, and the sentence, found in the text. The first time for a step, the text is refused with the sentence
+    and the line as the note the judge reads, and one declaration of the step is used; the second time the text stays
+    and the sentence is kept for the limits of the delivery. True when refused."""
+    check = check_synthesis(chain, model, turn.for_person)
+    entry["check"] = {key: value for key, value in check.items() if key != "lines"}
+    sentence = " ".join(str(check.get("sentence") or "").split())
+    if not (check.get("valid") and check.get("contradicts") and check.get("grounded")):
+        return False
+    step = CRITERIA[chain.phase][current]
+    synthesis = current == SYNTHESIS_CRITERION
+    if chain.text_rejected.get(step):
+        # the second time the text stays: the sentence is recorded, never shown, the synthesis too (user decision of
+        # 9 December 2026: in three live runs no sentence of the synthesis kept as a limit was wrong)
+        chain.flagged_texts.append({"step": step, "sentence": sentence, "line": check["line"], "shown": False})
+        return False
+    chain.text_rejected[step] = 1
+    what = "synthesis" if synthesis else "text for the person"
+    chain.judge_notice = (f"The check of the application found that the sentence «{sentence}» of your {what} may "
+                          f"contradict this result: «{check['line']}». Read them again side by side: if they say "
+                          "opposite things about the same quantity, the same columns and the same process, write the "
+                          "text again true to the result; otherwise keep it as it is.")
+    entry["outcome"] = f"{what} sent back once by the check: «{sentence}» against «{check['line']}»"
+    chain.judge_due = True
+    if synthesis:  # the synthesis keeps its earlier accounting (decision 6); a step never uses a request for it
+        chain.synthesis_rejected += 1
+        chain.spend(False)
+        chain.spent()
+    return True
+
+
+def _ask(chain, page, model, ports, heading, current) -> None:
+    """One call of the asker on the current step, after the judge said what is missing: its question goes to the chat
+    (`request_text`), then the judge is called again. Columns not in the file are dropped and noted."""
+    payload = {**_common(chain), "missing": chain.missing_text, "results": chain.ask_results(),
+               "requests": chain.step_requests(), "requests_left": chain.requests_left}
+    if chain.notice:
+        payload["notice"] = chain.notice
+    chain.notice = None  # a notice is read once
+    entry = {"role": "asker", "phase": chain.phase, "step": CRITERIA[chain.phase][current]}
+    turn = _answer(chain, model, Question, "asker", current, payload, entry)
+    if turn is None:
+        return
+    entry.update(question=turn.question, columns=list(turn.columns), ignored_fields=turn.ignored)
+    if why := missing(turn):
+        _invalid(chain, entry, why)
+        return
+    chain.invalid = 0
+    known = set(_columns(chain, page))
+    names = _named(turn.columns)
+    kept, dropped = [c for c in names if c in known], [c for c in names if c not in known]
+    message = request_text(turn.question, kept)
+    entry.update(sent_columns=kept, dropped_columns=dropped, message=message)
+    if chain.left <= 0:
+        label = f"q{questions(chain) + 1}"
+        chain.requests.append(f"{label}: «{_short(message, REQUEST_CHARS)}» → not sent: no exchange of the phase is "
+                              "left")
+        entry["outcome"] = "not sent: no exchange of the phase is left"
+        chain.spend(False)
+        chain.spent()
+    else:
+        silent = chat(chain, page, message, model, ports, heading)
+        entry["outcome"] = "sent" + (": the assistant did not answer" if silent else "")
+        entry["chat_outcome"] = chain.exchanges[-1]["outcome"]
+        chain.silent = chain.silent + 1 if silent else 0
+        if chain.silent != 1:  # one exchange without an answer is not counted; a second in a row is
+            chain.spend(True)
+        if silent:
+            chain.spent()  # nothing new to judge: the asker asks again while requests are left
+        else:
+            chain.judge_due = True
+    if dropped:
+        chain.notice = (f"The columns {', '.join(f'`{c}`' for c in dropped)} of your last question are not in the "
+                        "file: they were left out of the message to the assistant.")
+
+
+# --- the final text of the required selection, composed by Python from its result (plan, phase 3, point 7) ----------
+
+
+def selection_text(chain) -> str:
+    """The chosen model and the reading of every candidate column, from the result of the selection; or the refusal
+    with its reason; or why it was not run. English: the page translates it. Empty before Analyze."""
+    from src.agent.dmaic_auto import texts as T
+
+    selection, measure = chain.selection, chain.confirmed.measure
+    if chain.phase != "Analyze" and selection is None:
+        return ""
+    if selection is None or selection["status"] == "not_run":
+        return T.SELECTION["not_run"].format(y=measure, reason=(selection or {}).get("reason") or NOT_RUN_REASON)
+    if selection["status"] == "refused":
+        return T.SELECTION["refused"].format(y=measure, ref=selection["ref"], reason=selection["reason"])
+    metrics = selection["key_metrics"]
+    lines = [T.SELECTION["head"].format(y=measure, ref=selection["ref"], k=metrics.get("n_candidates"))]
+    chosen = metrics.get("selected_columns") or []
+    if chosen:
+        method = T.SELECTION["forward"]
+        lines.append(T.SELECTION["model"].format(cols=", ".join(f"`{c}`" for c in chosen), method=method,
+                                                 r2=_number(metrics.get("r_squared")), n=metrics.get("n"),
+                                                 rows=metrics.get("rows_in_table")))
+    else:
+        lines.append(T.SELECTION["no_model"])
+    for row in selection["candidates"]:
+        reading = row.get("reading")
+        what = T.SELECTION[reading].format(
+            others=", ".join(f"`{c}`" for c in row.get("not_separable_from") or []), reason=row.get("reason") or "")
+        if row.get("blocked_by_vif"):
+            what += T.SELECTION["vif"].format(reason=row.get("reason") or "")
+        numbers = T.SELECTION["numbers_in_model" if row.get("p_value_in_model") is not None else "numbers_alone"].format(
+            p_alone=_number(row.get("p_value_alone")), p_model=_number(row.get("p_value_in_model")),
+            r2=_number(row.get("r_squared_added")))
+        lines.append(f"- `{row['column']}`: {what}{numbers}")
+    if metrics.get("column_limit_reached"):
+        lines.append(T.SELECTION["limit"].format(limit=metrics.get("column_limit")))
+    if metrics.get("y_two_values"):
+        lines.append(T.SELECTION["two_values"].format(y=measure))
+    lines.append(T.SELECTION["association"])
+    return "\n\n".join(lines)  # one paragraph each: the page translates and checks each on its own
+
+
+# --- the lines Python writes in the delivery from the confirmed items (PIANO_COLLOQUIO_CONFERME §3) -------------------
+
+def facts_text(chain) -> str:
+    """The counts Python computed at the confirmation, one paragraph for the whole file and one for each parallel
+    process. English: the page translates it. Empty without limits or a value that counts."""
+    from src.agent.dmaic_auto import texts as T
+
+    facts = chain.confirmed.view.get("facts_computed_by_python") or {}
+    stream = chain.confirmed.stream_col
+    parts = []
+    for value, entry in [(None, facts.get("whole_file")), *(facts.get("by_process") or {}).items()]:
+        if not entry:
+            continue
+        where = (T.FACTS["whole"] if value is None else T.FACTS["process"].format(stream=stream, value=value))
+        if "outside_the_limits" in entry:
+            sides = [T.FACTS[side].format(count=entry[f"{side}_{which}_limit"], limit=figure(entry[f"{which}_limit"]))
+                     for side, which in (("below", "lower"), ("above", "upper")) if f"{which}_limit" in entry]
+            parts.append(T.FACTS["limits"].format(where=where, col=entry["column"], outside=entry["outside_the_limits"],
+                                                  n=entry["values"], pct=entry["share_outside_pct"],
+                                                  sides="; ".join(sides),
+                                                  empty=entry["not_counted_empty_or_infinite"]))
+        else:
+            parts.append(T.FACTS["share"].format(where=where, col=entry["column"],
+                                                 k=entry["rows_with_the_value_that_counts"],
+                                                 n=entry["rows_with_a_value"], value=entry["value_that_counts"],
+                                                 pct=entry["share_pct"], empty=entry["empty"]))
+    return "\n\n".join(parts)
+
+
+def hypothesis_text(chain) -> str:
+    """The outcome of the person's hypothesis, read from the register: the reading of its column in the required
+    selection; otherwise why it is not known. English: the page translates it. Empty without a hypothesis."""
+    from src.agent.dmaic_auto import texts as T
+
+    said = chain.confirmed.view.get("persons_hypothesis")
+    if not said:
+        return ""
+    words, column = said.get("words") or "", said.get("column")
+    head = T.HYPOTHESIS["head"].format(words=words or column)
+    if column not in chain.causes:
+        return head + T.HYPOTHESIS["untestable"]
+    selection = chain.selection or {}
+    if selection.get("status") == "refused":
+        return head + T.HYPOTHESIS["refused"].format(col=column, ref=selection["ref"])
+    if selection.get("status") != "done":
+        return head + T.HYPOTHESIS["not_run"].format(col=column)
+    row = next((row for row in selection.get("candidates") or [] if row.get("column") == column), None)
+    if row is None or row.get("reading") not in ("holds", "does_not_hold", "not_separable", "not_estimable"):
+        return head + T.HYPOTHESIS["not_examined"].format(col=column)
+    return head + T.HYPOTHESIS[row["reading"]].format(
+        col=column, ref=selection["ref"], reason=row.get("reason") or "",
+        others=", ".join(f"`{c}`" for c in row.get("not_separable_from") or []))

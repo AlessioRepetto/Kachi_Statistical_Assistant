@@ -445,16 +445,37 @@ def execute_batch(state: dict, data, name: str, evidence, tables, artifacts, *, 
     gates refuse leaves the batch with its issues and the others run; the batch then ends with the refused status.
     """
     state["source_table"] = None
+    source = None
     if any(step.summary is not None for step in state["plan"].active_steps()):
         source = _summary_source(state, data, name, tables)
         if source is None:
-            return state
+            return _on_summary(state, None)
         data, name = source.frame.copy(), source.ref
     while not _passed_gates(state, data, name, tables):
         if not (independent and _set_aside(state)):
-            return _with_refused(state)
+            return _on_summary(_with_refused(state), source)
     _run_steps(state, data, name, evidence, tables, artifacts)
-    return _with_refused(state)
+    return _on_summary(_with_refused(state), source)
+
+
+def _on_summary(state: dict, source) -> dict:
+    """PIANO_COLLOQUIO_CONFERME §3: a refusal on a summary table names it, so that nobody takes it for a fact of the
+    file (a column «not present» in the table can be in the file). `source` is None when the table was not built."""
+    if not any(step.summary is not None for step in state["plan"].active_steps()):
+        return state
+    if source is not None:
+        meta = source.meta
+        by = " and ".join(meta["columns"][column] for column in meta["group_columns"])
+        head = (f"On the summary table {source.ref} ({len(source.frame)} rows, by {by}), not on the rows of the "
+                "dataset: ")
+    else:
+        head = "The summary table asked for was not built, so nothing ran on the rows of the dataset either: "
+    if state.get("validation_errors"):
+        state["validation_errors"] = [{**item, "message": head + item["message"]}
+                                      if isinstance(item, dict) and isinstance(item.get("message"), str)
+                                      and not item["message"].startswith(head) else item
+                                      for item in state["validation_errors"]]
+    return state
 
 
 def _with_refused(state: dict) -> dict:

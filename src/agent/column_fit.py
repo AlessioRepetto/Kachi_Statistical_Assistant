@@ -18,6 +18,8 @@ from src.agent.word_edges import named
 
 LIMIT = 6
 MIN_NAMED = 2
+# A tool that reads the same columns in the same roles as another, with a choice added: one analysis for `LIMIT`
+SAME_ANALYSIS = {"multiple_regression_selection": "multiple_linear_regression"}
 
 
 def column_types(frame: Any) -> dict[str, str]:
@@ -60,4 +62,5 @@ def exact_fits(message: str, types: dict[str, str]) -> list[str]:
     if len(columns) < MIN_NAMED:
         return []
     fits = [cap.id for cap in CAPABILITIES if needs_exactly(cap, columns, types)]
-    return fits if len(fits) <= LIMIT else []
+    counted = [f for f in fits if SAME_ANALYSIS.get(f) not in fits]
+    return fits if len(counted) <= LIMIT else []

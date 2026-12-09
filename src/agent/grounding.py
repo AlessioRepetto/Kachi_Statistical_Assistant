@@ -42,7 +42,8 @@ DEGREES_OF_FREEDOM = re.compile(r"(?:\b[Ftz]|χ²|χ2|\bchi\^?2|\bdf)[*_]*\s*\(\
 
 ASSOCIATIVE = frozenset({
     "correlation_matrix", "correlation_heatmap", "scatter_chart", "simple_linear_regression",
-    "multiple_linear_regression", "two_sample_ttest", "mann_whitney_test", "paired_ttest", "wilcoxon_test",
+    "multiple_linear_regression", "multiple_regression_selection", "two_sample_ttest", "mann_whitney_test",
+    "paired_ttest", "wilcoxon_test",
     "one_way_anova", "two_way_anova", "two_proportion_test_counts", "two_proportion_test_dataset",
     "grouped_numeric_summary", "boxplot_chart"})
 EXPERIMENTAL = frozenset({"doe_main_effects", "doe_two_factor_interactions", "doe_linear_model",

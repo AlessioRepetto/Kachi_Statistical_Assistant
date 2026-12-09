@@ -38,8 +38,8 @@ MEASURE_TOOLS = DEFINE_TOOLS + (
 ANALYZE_TOOLS = MEASURE_TOOLS + (
     "one_sample_ttest", "two_sample_ttest", "mann_whitney_test", "paired_ttest", "wilcoxon_test",
     "one_proportion_test_dataset", "two_proportion_test_dataset", "one_way_anova", "two_way_anova",
-    "correlation_matrix", "simple_linear_regression", "multiple_linear_regression", "pareto_analysis", "scatter_chart",
-    "bar_chart", "correlation_heatmap")
+    "correlation_matrix", "simple_linear_regression", "multiple_linear_regression", "multiple_regression_selection",
+    "pareto_analysis", "scatter_chart", "bar_chart", "correlation_heatmap")
 PHASE_TOOLS = {"define": DEFINE_TOOLS, "measure": MEASURE_TOOLS, "analyze": ANALYZE_TOOLS}
 
 

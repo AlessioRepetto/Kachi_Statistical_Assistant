@@ -9,6 +9,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, TypedDict
 
+import pandas as pd
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.graph import END, START, StateGraph
 
@@ -16,8 +17,8 @@ from src.agent.answer_check import FIXED, read_answer
 from src.agent.proposal_check import PREPARE, prepared_calls, read_proposal, wants_proposal
 from src.agent.app_texts import localized
 from src.agent.conversation_tools import (
-    CONSULT, CONSULT_TOOL, USER_LANGUAGE, calls_to_plan, capability_tool, consult_reference, declared_language,
-    execute_batch, reference_index, select_tools,
+    CONSULT, CONSULT_TOOL, MAX_STEPS, USER_LANGUAGE, calls_to_plan, capability_tool, consult_reference,
+    declared_language, execute_batch, reference_index, select_tools,
 )
 from src.agent.capability_registry import get_capability
 from src.agent.conversation_actions import (
@@ -49,7 +50,7 @@ from src.agent.note_texts import ENGLISH_TEXTS, fact_sentence, note_texts
 from src.agent.numeric_anchors import unanchored_parameters
 from src.agent.presentation import humanize, join_names
 from src.agent.relevance import argument_columns, mentioned_columns, select_relevant
-from src.agent.schemas import WorkflowStatus
+from src.agent.schemas import Issue, IssueCode, WorkflowStatus
 from src.agent.scope_guard import check_scope, message_language
 from src.agent.validation import dataset_fingerprint
 
@@ -222,8 +223,8 @@ READING_CAPABILITIES = frozenset({
     "histogram_chart", "boxplot_chart", "bar_chart", "scatter_chart", "line_chart", "correlation_heatmap",
     "correlation_matrix", "normality_shapiro", "normality_anderson", "normal_capability", "two_sample_ttest",
     "mann_whitney_test", "one_way_anova", "paired_ttest", "wilcoxon_test", "two_way_anova", "fmea_rpn",
-    "simple_linear_regression", "multiple_linear_regression", "doe_linear_model", "imr_chart", "xbar_r_chart", "p_chart",
-    "c_chart"})
+    "simple_linear_regression", "multiple_linear_regression", "multiple_regression_selection", "doe_linear_model",
+    "imr_chart", "xbar_r_chart", "p_chart", "c_chart"})
 READING_CONSEQUENCES = (
     "Chart readings may state a consequence for the analysis: report it with its numbers, when presenting the result "
     "and when asked about the charts; add none the reading does not state. E.g.: «3 values below the lower limit "
@@ -258,6 +259,11 @@ explanation, answer without tools. Do not say that what was discarded was noted.
 """
 
 # The Statistical Assessment (specification 21 §4.2 and §4.4): what the model reads in the tool messages of a turn.
+# The Statistical Assessment conducted for the person (conductor.py): the chat has only the analyses of the current
+# step and no service tool; when it answers without running analyses, the conductor asks it for the outcome form
+# (PROMPT_GIUDICE_E_DOMANDE.md, second version, «La chat nella Valutazione»). Never in the free chat, which keeps its
+# service tools.
+ASSESSMENT_STEP_LINE = "In this step you answer by running analyses with your tools. Never answer with numbers of your own."
 NOT_CALLABLE_NOTE = ("In this phase of the assessment only the calculations among your tools run: the capabilities "
                      "listed in not_callable_in_this_phase are explained here, not run.")
 DECISION_LATER = ("Decision not taken: a decision is taken only in a turn without calculations, after reading their "
@@ -280,6 +286,9 @@ AGGREGATE_TABLES = frozenset({
     "residual_curve", "zone_shares",
     # already computed tables approved for sending (plan D6)
     "distribution_summary", "tukey_table", "combined_effects", "fmea_ranking",
+    # the selection of the columns: the reading of every candidate, its steps, the columns refused at a step (phase 2
+    # of the plan «registro e metodo»; one row per column or step, never an observation)
+    "candidates", "steps", "not_tested",
     # the count and the share of a label for each group: what a question on a share is answered with
     "label_counts"})
 PREVIEW_ROWS = 20
@@ -290,7 +299,8 @@ COMPACT_TABLES = frozenset({"histogram_bins", "residual_curve", "cell_means"})  
 ESSENTIAL_WARNINGS = {
     "stability_normality": (frozenset({"normal_capability"}), r"stabilit|normalit"),
     "causality": (frozenset({"correlation_matrix", "correlation_heatmap", "scatter_chart", "simple_linear_regression",
-                             "multiple_linear_regression", "doe_linear_model"}), r"causal"),
+                             "multiple_linear_regression", "multiple_regression_selection", "doe_linear_model"}),
+                  r"causal"),
     "large_sample": (frozenset({"normality_shapiro", "normality_anderson"}), r"5\.?000|molto grand"),
     "calendar_part": (None, re.escape(f"({calendar_parts.MARK})")),
     "exact_time_samples": (frozenset(calendar_parts.INSTANT_ROLES), re.escape(f"({calendar_parts.INSTANT_MARK})")),
@@ -335,21 +345,221 @@ class ConfirmedDefine:
     limits: tuple[float | None, float | None] = (None, None)
     reference: float | None = None
     event: Any = None
+    # PIANO_COLLOQUIO_CONFERME §3: the time order and the parallel processes the person confirmed, made binding on the
+    # tools by `refusals`. `order_mode`: "column", "row_order", "none" (not confirmed), or "unchecked" (a context
+    # built without them: nothing is enforced). `streams`: (value of the process column, column of the measure).
+    order_mode: str = "unchecked"
+    order_columns: tuple[str, ...] = ()
+    stream_col: str | None = None
+    streams: tuple[tuple[Any, str], ...] = ()
+    desired: bool = False  # the value that counts follows from a desired value the person confirmed
+
+    def measures(self) -> tuple[str, ...]:
+        """The measure and its column for each parallel process: the requirement holds for all of them."""
+        return (self.measure, *(column for _, column in self.streams))
+
+    def process_label(self, value) -> str:
+        """The readable title of a result on one parallel process: «<measure>, <process column> = <value>»."""
+        return f"{self.measure}, {self.stream_col} = {value}"
+
+    def internal_columns(self) -> dict[str, str]:
+        """The column of the measure the application made for each parallel process, with its readable title: internal
+        columns, never shown to the models (PROMPT_GIUDICE_E_DOMANDE.md, second version)."""
+        return {column: self.process_label(value) for value, column in self.streams}
+
+    def process_of(self) -> dict[str, str]:
+        """For each internal column of a process, the process it holds: «<process column> = <value>»."""
+        return {column: f"{self.stream_col} = {value}" for value, column in self.streams}
+
+    def readable(self, arguments: dict) -> dict:
+        """The arguments of a call as the models see them (ANALISI_PROVA_ACCORTEZZE.md, P2): each internal column of a
+        process is written as the measure, and the process goes in its own field `process`, so that an argument copied
+        from a result is a true column of the file, never the readable title."""
+        processes = self.process_of()
+        if not processes or not isinstance(arguments, dict):
+            return arguments
+        found = []
+
+        def shown(value):
+            if isinstance(value, str) and value in processes:
+                found.append(processes[value])
+                return self.measure
+            if isinstance(value, list):
+                return [shown(item) for item in value]
+            return value
+        out = {key: shown(value) for key, value in arguments.items()}
+        if found and "process" not in out:
+            out["process"] = found[0]
+        return out
+
+    def from_title(self, calls: list[dict]) -> list[dict]:
+        """The calls with an argument that names a process by the readable title the application itself wrote
+        («<measure>, <process column> = <value>») read as the column of that process: the title is the application's
+        own name for it, never a choice (ANALISI_PROVA_ACCORTEZZE.md, P2)."""
+        titles = {title: column for column, title in self.internal_columns().items()}
+        if not titles:
+            return calls
+
+        def column(value):
+            if isinstance(value, str):
+                return titles.get(value.strip().strip("`"), value)
+            if isinstance(value, list):
+                return [column(item) for item in value]
+            return value
+        return [{**call, "args": {key: column(value) for key, value in call["args"].items()}}
+                if isinstance(call.get("args"), dict) else call for call in calls]
+
+    def conceal(self, value):
+        """Anything the chat model or the conductor reads, with every internal column of a parallel process written as
+        its readable title «<measure>, <process column> = <value>» (PROMPT_GIUDICE_E_DOMANDE.md, third version):
+        strings, also inside a sentence, and the strings of lists, tuples and dictionaries (keys included). The name is
+        replaced only as a whole name; without parallel processes the value is returned as it is."""
+        names = self.internal_columns()
+        if not names:
+            return value
+        pattern = re.compile(r"(?<![\w])(" + "|".join(re.escape(name) for name in sorted(names, key=len, reverse=True))
+                             + r")(?![\w])")
+
+        def walk(item):
+            if isinstance(item, str):
+                return pattern.sub(lambda found: names[found.group(1)], item)
+            if isinstance(item, list):
+                return [walk(element) for element in item]
+            if isinstance(item, tuple):
+                return tuple(walk(element) for element in item)
+            if isinstance(item, dict):
+                # a field whose whole value is an internal column (an argument): the measure, with the process apart
+                if any(element in names if isinstance(element, str) else
+                       isinstance(element, list) and any(isinstance(x, str) and x in names for x in element)
+                       for element in item.values()):
+                    item = self.readable(item)
+                return {walk(key) if isinstance(key, str) else key: walk(element) for key, element in item.items()}
+            return item
+        return walk(value)
+
+    def seen_warnings(self, warnings: list[dict], data, steps: dict[str, dict]) -> list[dict]:
+        """The warnings of a batch as they are for the table the chat model sees, without the internal columns of the
+        parallel processes: a warning on the whole table computed on them is replaced by the same check on the table
+        without them; a warning on the field of an expanded step that reads an internal column (its missing values are
+        the rows of the other processes) is left out. `steps`: the arguments of each step."""
+        from src.agent.validation import validate_dataset_structure
+
+        hidden = self.internal_columns()
+        if not hidden or data is None:
+            return warnings
+        present = [name for name in hidden if name in data.columns]
+        whole = {issue.message for issue in validate_dataset_structure(data).warnings}
+        seen = [issue.model_dump(mode="json")
+                for issue in validate_dataset_structure(data.drop(columns=present)).warnings]
+        own = {item["message"] for item in seen}
+        out, added = [], False
+        for item in warnings:
+            message, step = item.get("message"), item.get("step_id")
+            if message in whole and message not in own:
+                if not added:
+                    out += [entry for entry in seen if entry["message"] not in whole]
+                    added = True
+                continue
+            if step in steps and (steps[step] or {}).get(item.get("field")) in hidden:
+                continue
+            out.append(item)
+        return out
+
+    def expanded(self, calls: list[dict]) -> tuple[list[dict], dict[str, list[tuple[str, Any, str]]]]:
+        """A call of a chart over time (`TIME_CHARTS`) or of `normal_capability` that reads the whole measure, when
+        parallel processes were confirmed, becomes one call for each process on its internal column (the analyses that
+        cannot divide by group). Returns the calls and, for each call expanded, the calls made from it (id, value of the
+        process, internal column); the other calls pass unchanged. A call on a summary table is never expanded."""
+        if not self.streams:
+            return calls, {}
+        out, made = [], {}
+        for call in calls:
+            name, args = call.get("name"), call.get("args")
+            fields = TIME_CHARTS.get(name) or (("value_col",) if name == "normal_capability" else ())
+            field = next((f for f in fields if isinstance(args, dict) and args.get(f) == self.measure), None)
+            if field is None or not summary_table.absent(args.get(summary_table.FIELD)):
+                out.append(call)
+                continue
+            made[call.get("id")] = [(f"{call.get('id')}_p{index}", value, column)
+                                    for index, (value, column) in enumerate(self.streams, 1)]
+            out += [{**call, "id": new, "args": {**args, field: column}} for new, _, column in made[call.get("id")]]
+        return out, made
 
     def numeric_parameters(self, step, arguments: dict) -> dict[str, float]:
         if step.summary is not None:
             return {}  # an aggregate has a different unit of observation
-        if step.capability_id == "normal_capability" and arguments.get("value_col") == self.measure:
+        if step.capability_id == "normal_capability" and arguments.get("value_col") in self.measures():
             return {field: value for field, value in zip(("lsl", "usl"), self.limits) if value is not None}
         if self.reference is None:
             return {}
-        if step.capability_id == "one_sample_ttest" and arguments.get("column") == self.measure and self.event is None:
+        if (step.capability_id == "one_sample_ttest" and arguments.get("column") in self.measures()
+                and self.event is None):
             return {"target": self.reference}
         if step.capability_id == "one_proportion_test_dataset" and arguments.get("outcome_col") == self.measure:
             event = arguments.get("success_value")
             if self.event is not None and type(event) is type(self.event) and event == self.event:
                 return {"target_prop": self.reference}
         return {}
+
+    def refusals(self, step, arguments: dict, data=None) -> list[Issue]:
+        """The confirmed items the tools must respect (PIANO_COLLOQUIO_CONFERME §3), each refusal with its reason:
+        the order of the charts over time (the confirmed column, a period column made from it, or the row order), one
+        chart for each confirmed parallel process on its own column, and the value that counts of a confirmed desired
+        value. Nothing here chooses an analysis: a call that respects them passes unchanged."""
+        if self.order_mode == "unchecked":
+            return []
+        cap, issues = step.capability_id, []
+
+        on_table = ""
+        if step.summary is not None:  # the refusal names the summary table, never a fact of the file
+            by = " and ".join(str(item.get("column")) for item in (step.summary.get("by") or [])
+                              if isinstance(item, dict))
+            on_table = f"On the summary table asked for (by {by}), not on the rows of the dataset: "
+
+        def refuse(field: str, message: str) -> None:
+            issues.append(Issue(code=IssueCode.INVALID_PARAMETER, field=field, step_id=step.step_id,
+                                message=on_table + message))
+
+        if cap in TIME_CHARTS:
+            mode, column = arguments.get("order_mode"), arguments.get("order_col")
+            allowed = ", ".join(f"`{c}`" for c in self.order_columns)
+            if self.order_mode == "none":
+                refuse("order_mode", "No time order was confirmed in Define: a chart over time cannot be made on these "
+                       "data, and the behaviour in time is not assessable.")
+            elif self.order_mode == "row_order" and (mode != "row_order" or column is not None):
+                refuse("order_col", "Define confirmed that the rows are already in time order: the chart must use the "
+                       "row order (order_mode 'row_order'), not another order.")
+            elif self.order_mode == "column" and (mode != "column" or column not in self.order_columns):
+                refuse("order_col", f"Define confirmed the time order {allowed}: "
+                       + (f"`{column}` is another order." if mode == "column" and column else
+                          "the chart must follow it (order_mode 'column')."))
+            read = next((arguments.get(name) for name in TIME_CHARTS[cap] if arguments.get(name)), None)
+            if self.streams and step.summary is None and read == self.measure:
+                columns = ", ".join(f"`{c}`" for _, c in self.streams)
+                refuse(TIME_CHARTS[cap][0], f"Define confirmed processes running side by side in `{self.stream_col}`: "
+                       f"a chart over time of the whole `{self.measure}` mixes them. Make one chart for each process, "
+                       f"on its column: {columns}.")
+        if cap == "line_chart" and step.summary is None and data is not None:
+            x = arguments.get("x_col")
+            dated = x in getattr(data, "columns", ()) and pd.api.types.is_datetime64_any_dtype(data[x])
+            if dated and self.order_mode == "none":
+                refuse("x_col", "No time order was confirmed in Define: a chart over time cannot be made on these data.")
+            elif dated and self.order_mode == "column" and x not in self.order_columns:
+                refuse("x_col", f"Define confirmed the time order {', '.join(f'`{c}`' for c in self.order_columns)}: "
+                       f"`{x}` is another order.")
+        if self.desired and self.event is not None and step.summary is None:
+            counted = {"p_chart": ("defective_col", "counted_label"),
+                       "one_proportion_test_dataset": ("outcome_col", "success_value"),
+                       "two_proportion_test_dataset": ("outcome_col", "success_value")}.get(cap)
+            if counted and arguments.get(counted[0]) in self.measures() and arguments.get(counted[1]) is not None \
+                    and str(arguments.get(counted[1])) != str(self.event):
+                refuse(counted[1], f"Define confirmed the desired value of `{self.measure}`: the value that counts is "
+                       f"{self.event}, not {arguments.get(counted[1])}.")
+        return issues
+
+
+TIME_CHARTS = {"imr_chart": ("value_col",), "xbar_r_chart": ("value_col",), "p_chart": ("defective_col",),
+               "c_chart": ("count_col", "label_col")}  # the charts over time and the column of the measure they read
 
 
 @dataclass
@@ -539,6 +749,7 @@ class ConversationState(TypedDict, total=False):
     prepared: bool  # the proposal of the second call after an answer without calculations: no explanation call
     done: dict[str, dict]  # assessment: per call id, the result already in its register, given again
     decisions: list[dict]  # assessment: the decision calls of the response, answered in the explanation call
+    call_steps: dict[str, list[str]]  # conducted assessment, processes: the steps of the plan made from each call
 
 
 def _text(response) -> str:
@@ -722,6 +933,8 @@ def _describe(cap, arguments: dict, scope: list | None = None) -> str:
     text = describe_arguments(cap, arguments)
     if scope:
         text = ", ".join(item for item in ("columns " + join_names([str(col) for col in scope], 6), text) if item)
+    if isinstance(arguments, dict) and arguments.get("process"):  # a result on one parallel process (P2)
+        text = ", ".join(item for item in (text, f"on the process {arguments['process']}") if item)
     return text
 
 
@@ -765,7 +978,7 @@ def _result_lines(work: dict) -> str:
     for evidence in work.get("evidence", []):
         cap = get_capability(evidence["capability_id"])
         result = evidence["result"]
-        args = _describe(cap, evidence["arguments"], evidence.get("scope_columns"))
+        args = _describe(cap, evidence.get("shown_arguments", evidence["arguments"]), evidence.get("scope_columns"))
         text = (humanize(_short_interpretation(result["deterministic_interpretation"]), evidence["arguments"])
                 if result.get("deterministic_interpretation")
                 else "Validated result available in the result panel.")
@@ -810,7 +1023,7 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
                      evidence, tables, artifacts, dataset_name: str = "dataset", ports=None,
                      report_items: list[dict] | None = None, forced: list[dict] | None = None,
                      assessment: AssessmentTurn | None = None,
-                     confirmed_define: ConfirmedDefine | None = None) -> dict:
+                     confirmed_define: ConfirmedDefine | None = None, tools: list[str] | tuple | None = None) -> dict:
     """A small explicit LangGraph with no autonomous tool/replanning loop.
 
     Relevance precedes every conversational call. There is at most one read-only
@@ -820,13 +1033,20 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
     `forced` are the calls a button runs (`run_conversation_decision`): no relevance filter and no decision of the
     model, every gate as usual; `prompt` is then the fixed line of the choice.
     `assessment` is a turn of the Statistical Assessment (`AssessmentTurn`): its outcome is in `work["assessment"]`.
+    `tools`: the analyses the model has, given by the caller (the current criterion of the Statistical Assessment) in
+    place of `select_tools`, also after a consultation; with them no report, download or dataset action is offered.
     """
     revision = dataset_fingerprint(data, dataset_name)
     define_is_current = confirmed_define is not None and confirmed_define.revision == revision
+    # The Statistical Assessment conducted for the person: no service tool (consult_reference, record_facts,
+    # update_investigation); the columns the application made for each parallel process stay internal: the model does
+    # not see them, and its calls that cannot divide by group are run once for each process (`ConfirmedDefine.expanded`).
+    conducted = confirmed_define is not None and assessment is None
+    hidden = confirmed_define.internal_columns() if conducted and define_is_current else {}
     summary_table.drop_stale(tables, data, dataset_name)
     session.reconcile(revision, tables)
     session.turn += 1
-    columns = [str(col) for col in data.columns] if data is not None else []
+    columns = [str(col) for col in data.columns if str(col) not in hidden] if data is not None else []
     session.variable_notes = keep_notes(session.variable_notes, columns=columns)
 
     def is_current(key: str) -> bool:
@@ -848,7 +1068,8 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
     current = _current_evidence(session, evidence, revision, tables, prompt, columns)
     manual_view = _manual_for_model(session, manual, prompt, columns)
     previous = [item.get("name") for item in session.pending]
-    visible = list(assessment.tools) if assessment is not None else select_tools(
+    given = list(assessment.tools) if assessment is not None else list(tools) if tools is not None else None
+    visible = given if given is not None else select_tools(
         prompt, previous, kept=[item["capability_id"] for item in reversed(current)],
         context="\n".join(item["content"] for item in session.messages[-4:]), column_types=column_types(data))
     decision_names = {tool["function"]["name"] for tool in assessment.decisions} if assessment is not None else set()
@@ -915,7 +1136,8 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
     def side_tools(consult: bool = False) -> list[dict]:
         """The tools of a decision besides the calculations: the chat actions or, in the assessment, its action tools;
         the consultation only where it is allowed."""
-        actions = list(assessment.decisions) if assessment is not None else action_tools()
+        actions = (list(assessment.decisions) if assessment is not None else [] if tools is not None
+                   else action_tools())
         return [*([CONSULT_TOOL] if consult else []), *actions]
 
     def with_language(instruction: str) -> str:
@@ -1000,7 +1222,14 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         return {"guard": guard_result}
 
     def decide(state):
-        context = {"dataset": {**session.data_profile(data, revision), "name": dataset_name},
+        profile = session.data_profile(data, revision)
+        if hidden:  # the internal columns of the parallel processes are not shown to the model
+            kept = [item for item in profile.get("columns", []) if item.get("name") not in hidden]
+            profile = {**profile, "columns": kept, "column_count": len(kept),
+                       **{key: [name for name in profile[key] if name not in hidden]
+                          for key in ("constant_columns", "quasi_constant_columns") if key in profile}}
+        conceal = confirmed_define.conceal if hidden else (lambda value: value)
+        context = {"dataset": {**profile, "name": dataset_name},
                    "tables": tables.metadata_payload(), "current_evidence": current,
                    "pending_proposals_untrusted": session.pending, "references": reference_index()}
         if manual_view:
@@ -1022,21 +1251,22 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         received["facts"] = consistency.capability_facts(current)
         messages = [SystemMessage(content=assessment.system if assessment is not None else SYSTEM),
                     *(SystemMessage(content=text) for text in (assessment.instructions if assessment is not None else ())),
-                    SystemMessage(content=json.dumps(context, ensure_ascii=False)),
+                    SystemMessage(content=json.dumps(conceal(context), ensure_ascii=False)),
+                    *([SystemMessage(content=ASSESSMENT_STEP_LINE)] if confirmed_define is not None else []),
                     *([SystemMessage(content=READING_CONSEQUENCES)] if received["readings"] else []),
                     *([SystemMessage(content=consistency.fact_for_model(received["facts"]))] if received["facts"] else [])]
-        messages += _history(session.messages)
+        messages += _history(conceal(session.messages))
         messages.append(HumanMessage(content=prompt))
         if forced is not None:  # the calls of the user's button, validated as usual
             received["language"] = session.pending_language  # declared when the proposal was made
             calls = [{**call, "id": f"choice{index}"} for index, call in enumerate(forced, 1)]
             return {"messages": messages, "response": AIMessage(content="", tool_calls=calls),
                     "visible": list(dict.fromkeys([*(call["name"] for call in calls), *visible]))}
-        response = declared(invoke_writing(messages, [capability_tool(get_capability(item)) for item in visible]
-                                           + [*side_tools(consult=True), record_facts_tool(),
-                                              update_investigation_tool()], choose))
+        service = [] if conducted else [*side_tools(consult=True), record_facts_tool(), update_investigation_tool()]
+        response = declared(invoke_writing(
+            messages, [capability_tool(get_capability(item)) for item in visible] + service, choose))
         calls = [item for item in _calls(response) if item.get("name") not in NOTE_TOOLS]
-        if (any(item.get("name") == CONSULT for item in calls)
+        if (not conducted and any(item.get("name") == CONSULT for item in calls)
                 and not any(item.get("name") in CHAT_ACTIONS for item in calls)):  # mixed: refused by report_turn
             consult = next(item for item in calls if item.get("name") == CONSULT)
             if len(calls) != 1:  # only the consultation is done; the model can ask for the other calls again
@@ -1046,11 +1276,11 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
                     item for item in response.tool_calls if item is consult or item.get("name") in NOTE_TOOLS]})
             _, outcomes = take_facts(_calls(response))
             reference, selected = consult_reference(consult["args"])
-            if assessment is not None and (outside := [item for item in selected if item not in visible]):
+            if given is not None and (outside := [item for item in selected if item not in visible]):
                 reference = {**reference, "not_callable_in_this_phase": outside,
                              "not_callable_note": NOT_CALLABLE_NOTE}  # explained, never run (§4.2)
             received["sources"].append(reference)
-            next_visible = visible if assessment is not None else list(dict.fromkeys([*selected, *visible]))[:10]
+            next_visible = visible if given is not None else list(dict.fromkeys([*selected, *visible]))[:10]
             messages += [response, ToolMessage(content=json.dumps(reference, ensure_ascii=False),
                                                tool_call_id=consult["id"]), *fact_messages(outcomes)]
             response = declared(invoke_writing(messages, [capability_tool(get_capability(item))
@@ -1080,8 +1310,8 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         describes analyses a visible tool can run now and the user did not ask to wait, one second call prepares them
         as a proposal. Nothing runs; its text is discarded; without valid calls the answer stays as it was."""
         tools = [item for item in state["visible"] if get_capability(item) is not None]
-        if forced is not None or not prose or not tools:
-            return []
+        if forced is not None or not prose or not tools or confirmed_define is not None:
+            return []  # in the conducted assessment an answer without analyses gets the outcome form instead
         reading = read_proposal(model, prompt, prose, tools)
         fact_trace.append({"node": "proposal_check", "outcome": "failed"} if reading is None else
                           {"node": "proposal_check", "outcome": "read", **reading.model_dump()})
@@ -1134,14 +1364,20 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
                 return {"work": work, "final_response": prose, "analytical": [], "fact_outcomes": outcomes,
                         "decisions": decisions}
             prepared = True
-        if assessment is None and any(item.get("name") in CHAT_ACTIONS for item in calls):
+        if given is None and any(item.get("name") in CHAT_ACTIONS for item in calls):
             work = report_turn(calls, prompt, data=data, artifacts=artifacts, ports=ports, sources=received["sources"],
                                profile=received["profile"],
                                user_messages=[prompt, *(item["content"] for item in session.messages
                                                         if item["role"] == "user"),
                                               *(note["quote"] for note in session.variable_notes)])
             return {"work": work, "final_response": work["final_response"]}
-        done, to_run, outcome = {}, calls, None
+        # The conducted assessment with parallel processes: a call that cannot divide by group becomes one call for each
+        # process before the plan, so that the limit of five counts the calls that run (also after a button).
+        if hidden:  # a process named by its readable title is read as its column (P2)
+            calls = confirmed_define.from_title(calls)
+        expanded, made = confirmed_define.expanded(calls) if hidden else (calls, {})
+        received["requested"], received["asked"] = len(expanded), len(calls)
+        done, to_run, outcome = {}, expanded, None
         if assessment is not None:  # §4.3: a calculation already in the register is not redone, its result is given
             for item in calls:
                 found = assessment.done.get(calculation_key(item.get("name"), _call_arguments(item)))
@@ -1163,11 +1399,24 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         except ValueError as exc:
             if not any(get_capability(item.get("name")) for item in calls if isinstance(item, dict)):
                 raise  # no registered analysis to build a question on: the controlled generic failure
-            raise envelope_error(calls, state["visible"]) from exc
+            raise envelope_error(to_run if made else calls, state["visible"]) from exc
         work = {"user_request": prompt, "interpretation": {}, "plan": plan,
                 "step_arguments": arguments, "dataset_fingerprint": revision, "status": WorkflowStatus.OK}
+        call_steps = {}
+        if made:  # which steps of the plan answer each call of the model
+            position = {item.get("id"): f"s{index}" for index, item in enumerate(to_run, 1)}
+            call_steps = {item.get("id"): [position[new] for new, _, _ in made[item.get("id")]]
+                          if item.get("id") in made else [position[item.get("id")]] for item in calls}
+            work["process_expansion"] = [
+                {"call": item.get("name"), "id": item.get("id"),
+                 "into": [{"step": position[new], "process": value, "column": column,
+                           "label": confirmed_define.process_label(value)} for new, value, column in made[item.get("id")]]}
+                for item in calls if item.get("id") in made]
+            fact_trace.append({"node": "process_expansion", "calls": [entry["call"] for entry in work["process_expansion"]],
+                               "steps": len(to_run)})
         if assessment is not None:
             work["assessment"] = outcome
+        refusals = []  # PIANO_COLLOQUIO_CONFERME §3: the confirmed order, processes and value that counts
         if confirmed_define is None:
             anchors = unanchored_parameters(
                 plan, arguments, user_texts=[prompt, *(item["content"] for item in session.messages
@@ -1178,25 +1427,48 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
             confirmed = {step.step_id: confirmed_define.numeric_parameters(step, arguments[step.step_id])
                          for step in plan.steps} if define_is_current else None
             anchors = unanchored_parameters(plan, arguments, user_texts=(), confirmed=confirmed)
+            if define_is_current:
+                refusals = [issue for step in plan.steps
+                            for issue in confirmed_define.refusals(step, arguments[step.step_id], data)]
         work["unanchored"] = [(step.capability_id, issue.field, repr(arguments[step.step_id][issue.field]))
                               for issue in anchors for step in plan.steps if step.step_id == issue.step_id]
-        if (not execute and assessment is None) or (forced is None and repeats_cancelled(calls)):
+        # The conducted Statistical Assessment (confirmed Define, no `assessment` turn) runs every analysis it is
+        # given: no proposal waiting for a button (user decision of 10 December 2026).
+        conducted = confirmed_define is not None and assessment is None
+        if (not execute and assessment is None and not conducted) or (forced is None and repeats_cancelled(calls)):
             work["proposal"] = True  # still shown, with the values the user never gave flagged
-            if anchors:
+            if anchors or refusals:
                 work["status"] = WorkflowStatus.NEEDS_USER_INPUT
-                work["validation_errors"] = [issue.model_dump(mode="json") for issue in anchors]
+                work["validation_errors"] = [issue.model_dump(mode="json") for issue in [*anchors, *refusals]]
         # In the assessment the model asks the person for these values (ask_user): Python does not refuse them.
-        elif assessment is None and (issues := anchors or unconfirmed_directions(
+        elif assessment is None and (issues := [*anchors, *refusals] or unconfirmed_directions(
                 plan, arguments, prompt=prompt if confirmed_define is None else "",
                 shown=session.pending if confirmed_define is None or forced is not None else ())):
             work["status"] = WorkflowStatus.NEEDS_USER_INPUT
             work["validation_errors"] = [issue.model_dump(mode="json") for issue in issues]
         else:
             execute_batch(work, data, dataset_name, evidence, tables, artifacts, independent=assessment is not None)
+            if hidden:  # a result on the internal column of a process: its title says the measure and the process
+                for item in work.get("evidence", []):
+                    titles = [hidden[value] for value in item["arguments"].values()
+                              if isinstance(value, str) and value in hidden]
+                    if not titles:
+                        continue
+                    item["process_title"] = titles[0]
+                    item["shown_arguments"] = confirmed_define.readable(item["arguments"])
+                    entry = (artifacts.get(work.get("artifact_ids", {}).get(item["step_id"]))
+                             if artifacts is not None else None)
+                    if entry is not None:
+                        entry.label = f"{entry.label.split(' — ')[0]} — {titles[0]}"
+        if hidden and work.get("validation_warnings"):  # as the table the model sees, without the internal columns
+            expanded_steps = {entry["step"] for call in work.get("process_expansion", []) for entry in call["into"]}
+            work["validation_warnings"] = confirmed_define.seen_warnings(
+                work["validation_warnings"], data, {step: arguments.get(step) for step in expanded_steps})
         if prepared:  # the first answer, unchanged, with the proposal and its buttons
             return {"work": work, "analytical": calls, "fact_outcomes": outcomes, "prepared": True,
                     "response": AIMessage(content="", tool_calls=calls), "final_response": received["prose"]}
-        return {"work": work, "analytical": calls, "fact_outcomes": outcomes, "done": done, "decisions": decisions}
+        return {"work": work, "analytical": calls, "fact_outcomes": outcomes, "done": done, "decisions": decisions,
+                "call_steps": call_steps}
 
     def finish(state):
         work = state["work"]
@@ -1213,13 +1485,19 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         messages = [*state["messages"], *([] if empty and early else [state["response"]])]
         outcome = {"status": work["status"].value, "proposal": bool(work.get("proposal")),
                    "issues": work.get("validation_errors", []), "warnings": work.get("validation_warnings", []),
-                   "results": [{"step_id": item["step_id"], "arguments": item["arguments"],
+                   "results": [{"step_id": item["step_id"],
+                                **({"title": item["process_title"]} if item.get("process_title") else {}),
+                                "arguments": item.get("shown_arguments", item["arguments"]),
                                 "result": _result_for_model(item["result"])} for item in work.get("evidence", [])]}
+        if hidden:  # the internal columns of the parallel processes, as their readable titles
+            outcome = confirmed_define.conceal(outcome)
         done, steps = state.get("done") or {}, (work.get("assessment") or {}).get("steps") or {}
+        call_steps = state.get("call_steps") or {}
         for index, call in enumerate(analytical, 1):
             step = steps.get(call["id"], f"s{index}")
+            own = call_steps.get(call["id"], [step])  # a call run once for each process: all its steps
             individual = done.get(call["id"]) or {
-                **outcome, "results": [item for item in outcome["results"] if item["step_id"] == step]}
+                **outcome, "results": [item for item in outcome["results"] if item["step_id"] in own]}
             if assessment is not None and call["id"] not in done:  # steps run on their own: each call its outcome
                 individual["issues"] = [item for item in outcome["issues"] if item.get("step_id") in (None, step)]
                 if individual["results"]:
@@ -1319,6 +1597,9 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         if isinstance(exc, PlanEnvelopeError):  # a question built from the recognised calls, nothing executed
             work["status"] = WorkflowStatus.NEEDS_USER_INPUT
             answer = exc.message
+            if received.get("requested", 0) > MAX_STEPS:  # read by the conductor: the batch limit, after expansion
+                work["batch_limit"] = {"requested": received["requested"], "limit": MAX_STEPS,
+                                       "asked": received.get("asked", received["requested"])}
             if assessment is None:  # the assessment has no buttons: nothing is kept waiting for them
                 session.pending, session.pending_age = exc.recognised, 0
                 session.pending_language = received.get("language")
@@ -1366,15 +1647,20 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
     own = [received["prose"], *(item["text"] for item in fact_trace if item.get("node") == "note")]
     if phase_line and received.get("notes_language") not in (None, "en"):
         own.append(phase_line)
+    if hidden:  # the plan, the issues and the warnings of the answer name no internal column of a process
+        answer, own = confirmed_define.conceal(answer), confirmed_define.conceal(own)
     # When the provider did not answer, no translation is asked: only the texts translated earlier in the session.
     answer = localized(None if provider_failed else model, session.app_texts, received.get("language") or session.language,
                        answer, own, columns, fact_trace, extra=PRETRANSLATED, protect=True)
     if fact_trace:
         work["trace"] = [*work.get("trace", []), *fact_trace]
     work["final_response"] = answer
+    if provider_failed:
+        work["provider_failed"] = True  # read by the conductor of the Statistical Assessment, not by the chat
     if not work.get("scope_guard", {}).get("blocked"):
         methods = [get_capability(item["capability_id"]).name
-                   + (f" ({args})" if (args := _describe(get_capability(item["capability_id"]), item["arguments"],
+                   + (f" ({args})" if (args := _describe(get_capability(item["capability_id"]),
+                                                         item.get("shown_arguments", item["arguments"]),
                                                          item.get("scope_columns"))) else "")
                    for item in work.get("evidence", [])]
         decided = []
@@ -1458,7 +1744,8 @@ def decision_token(session: ConversationSession, data, dataset_name: str, tables
 def run_conversation_decision(choice: str, token: str, data, model, *, session: ConversationSession, evidence, tables,
                               artifacts, dataset_name: str = "dataset", ports=None,
                               report_items: list[dict] | None = None,
-                              confirmed_define: ConfirmedDefine | None = None) -> dict:
+                              confirmed_define: ConfirmedDefine | None = None,
+                              tools: list[str] | tuple | None = None) -> dict:
     """A button of the chat. A held action is confirmed or cancelled locally (its checks on the report and the dataset
     as before); «Run» executes exactly the calls shown, revalidated from scratch, and the model writes only the
     explanation; «Run as two-sided» does the same with a two-sided alternative; «Cancel» drops the proposal and
@@ -1519,7 +1806,7 @@ def run_conversation_decision(choice: str, token: str, data, model, *, session: 
               for call in calls]
     work = run_conversation(line, data, model, session=session, evidence=evidence, tables=tables, artifacts=artifacts,
                             dataset_name=dataset_name, ports=ports, report_items=report_items, forced=forced,
-                            confirmed_define=confirmed_define)
+                            confirmed_define=confirmed_define, tools=tools)
     return {**work, "decision_line": line}
 
 
@@ -1528,6 +1815,25 @@ def _session(state) -> ConversationSession:
     if not isinstance(session, ConversationSession):
         session = state["agent_conversation"] = ConversationSession()
     return session
+
+
+def prepared_proposal(state, model, tools: list[str], confirmed_define: ConfirmedDefine) -> list[dict]:
+    """The conducted assessment (user decision of 9 December 2026): the chat's last answer proposed analyses without
+    running them. The same model prepares exactly those analyses as calls (`PREPARE`, the preparation that took the
+    place of the button in the conversation), with only the analyses of the current step bound: these are the actions
+    the application approves, as a click would. Nothing runs here; no valid call, or one outside the step, gives []."""
+    session = _session(state)
+    visible = [item for item in tools if get_capability(item) is not None]
+    if not visible or not session.messages or session.messages[-1].get("role") != "assistant":
+        return []
+    messages = [*_history(confirmed_define.conceal(session.messages)), SystemMessage(content=PREPARE)]
+    try:
+        response = _invoke(model, messages, [capability_tool(get_capability(item)) for item in visible])
+        calls = prepared_calls(_calls(response), visible)
+    except (RuntimeError, ValueError):
+        return []
+    return [{**call, "args": {key: value for key, value in call["args"].items()
+                              if key not in ("_execute", "_user_language")}} for call in calls]
 
 
 def pending_choices(state, ports=None) -> tuple[list[tuple[str, str]], str | None]:
@@ -1551,7 +1857,8 @@ def _publish(state, work: dict) -> dict:
     artifact_ids = work.get("artifact_ids", {})
     _, notes = _result_warnings(work)
     for item in work.get("evidence", []):
-        if args := _describe(get_capability(item["capability_id"]), item["arguments"], item.get("scope_columns")):
+        if args := _describe(get_capability(item["capability_id"]), item.get("shown_arguments", item["arguments"]),
+                             item.get("scope_columns")):
             notes[item["step_id"]] = [f"Parameters: {args}", *notes.get(item["step_id"], [])]
     state["agent_messages"].append({"role": "assistant", "content": work["final_response"],
                                     "artifact_ids": list(artifact_ids.values()),
@@ -1563,23 +1870,26 @@ def _publish(state, work: dict) -> dict:
 
 
 def run_conversation_turn(state, prompt: str, model, ports=None, *,
-                          confirmed_define: ConfirmedDefine | None = None) -> dict:
+                          confirmed_define: ConfirmedDefine | None = None, tools: list[str] | None = None) -> dict:
     """Page adapter using the existing local artifacts/evidence and report panels."""
     work = run_conversation(prompt, state.get("data"), model, session=_session(state),
                             evidence=state["agent_evidence"], tables=state["agent_tables"],
                             artifacts=state["agent_artifacts"], dataset_name=state.get("file_name") or "dataset",
-                            ports=ports, report_items=state.get("report_items"), confirmed_define=confirmed_define)
+                            ports=ports, report_items=state.get("report_items"), confirmed_define=confirmed_define,
+                            tools=tools)
     return _publish(state, work)
 
 
 def run_conversation_decision_turn(state, choice: str, token: str, model, ports=None, *,
-                                   confirmed_define: ConfirmedDefine | None = None) -> dict:
+                                   confirmed_define: ConfirmedDefine | None = None,
+                                   tools: list[str] | None = None) -> dict:
     """Page adapter of a click: the fixed line of the choice in place of the user's message, then the answer."""
     work = run_conversation_decision(choice, token, state.get("data"), model, session=_session(state),
                                      evidence=state["agent_evidence"], tables=state["agent_tables"],
                                      artifacts=state["agent_artifacts"],
                                      dataset_name=state.get("file_name") or "dataset", ports=ports,
-                                     report_items=state.get("report_items"), confirmed_define=confirmed_define)
+                                     report_items=state.get("report_items"), confirmed_define=confirmed_define,
+                                     tools=tools)
     if work.get("decision_line"):
         state["agent_messages"].append({"role": "user", "content": work["decision_line"]})
     return _publish(state, work)

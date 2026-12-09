@@ -183,7 +183,16 @@ OPERATIONS = (
         "fit_multiple_regression", "Multiple linear regression",
         "Model a numeric response with several predictors chosen by the user (categorical ones become dummies).",
         "A numeric response and an explicit list of predictors; enough observations after encoding.",
-        "No automatic selection of predictors; it does not demonstrate causality.",
+        "Every predictor chosen stays in the model (choosing among candidates is the selection of the columns); it "
+        "does not demonstrate causality.",
+    ),
+    AnalyticalOperation(
+        "select_regression_columns", "Multiple linear regression with selection of the columns",
+        "Choose, among candidate columns, those that explain a numeric response together, and read each candidate.",
+        "A numeric response and at least two candidate columns; at least one model the regression can estimate.",
+        "Provisional criterion of the application; a column left out may still have an effect (these data do not show "
+        "that it has none); it does not "
+        "demonstrate causality.",
     ),
     AnalyticalOperation(
         "rank_category_contributions", "Pareto analysis",
@@ -206,11 +215,12 @@ OPERATIONS = (
         "The implemented rules (points outside the limits, 8 points on the same side) do not prove general stability.",
     ),
     AnalyticalOperation(
-        "xbar_r_chart", "X-bar R control chart",
-        "Monitor the mean and range of rational subgroups of constant size.",
-        ("A numeric measurement, a subgroup identifier, at least 2 subgroups of 2-10 measurements and "
+        "xbar_r_chart", "Control chart of the subgroup means (X-bar R or X-bar S)",
+        ("Monitor the mean and the variation of rational subgroups: X-bar R with subgroups of the same size from 2 "
+         "to 10, X-bar S with the limits of each subgroup when the sizes differ or are larger than 10."),
+        ("A numeric measurement, a subgroup identifier, at least 2 subgroups of at least 2 measurements each and "
          "confirmation that the subgroups are rational."),
-        "It requires a subgroup structure defined by the user; subgroups of variable size are not allowed.",
+        "It requires a subgroup structure defined by the user.",
     ),
     AnalyticalOperation(
         "p_chart", "P control chart",
@@ -338,6 +348,7 @@ MANUAL_PAGES = {
     "analyze_two_factor_anova": "06 — ANOVA",
     "fit_simple_regression": "07 — Regression",
     "fit_multiple_regression": "07 — Regression",
+    "select_regression_columns": "07 — Regression",
     "assess_process_stability": "09 — Control Charts",
     "imr_chart": "09 — Control Charts",
     "xbar_r_chart": "09 — Control Charts",
@@ -433,7 +444,8 @@ GOALS = (
     ),
     AnalysisGoal(
         "regression_modeling", "Model a numeric response with one or more predictors chosen by the user.",
-        ("fit_simple_regression", "fit_multiple_regression"), ("fit_simple_regression", "fit_multiple_regression"),
+        ("fit_simple_regression", "fit_multiple_regression", "select_regression_columns"),
+        ("fit_simple_regression", "fit_multiple_regression", "select_regression_columns"),
     ),
     AnalysisGoal(
         "category_prioritization", "Prioritize categories of defects or events.",
@@ -525,8 +537,9 @@ QUESTIONS = (
     AnalyticalQuestion(
         "assess_multivariable_explanation", "Multivariable explanation",
         "Model the response variable with several explanatory variables chosen by the user.",
-        ("fit_multiple_regression", "analyze_two_factor_anova"), (), "the predictors or factors to use",
-        answered_by=("fit_multiple_regression", "analyze_two_factor_anova"),
+        ("fit_multiple_regression", "select_regression_columns", "analyze_two_factor_anova"), (),
+        "the predictors or factors to use",
+        answered_by=("fit_multiple_regression", "select_regression_columns", "analyze_two_factor_anova"),
     ),
     AnalyticalQuestion(
         "identify_investigation_priorities", "Investigation priorities",
@@ -587,7 +600,7 @@ CONCEPTS = (
         "Association and causality",
         ("Correlation measures the association between numeric variables; it does not demonstrate that one "
          "causes the other."),
-        ("assess_numeric_association", "fit_simple_regression", "fit_multiple_regression"),
+        ("assess_numeric_association", "fit_simple_regression", "fit_multiple_regression", "select_regression_columns"),
     ),
     KnowledgeConcept(
         "pareto",
@@ -804,7 +817,7 @@ ESTIMAND_ANSWERED_BY: dict[str, tuple[str, ...]] = {
     "GROUP_MEAN_DIFFERENCE": ("compare_two_group_means", "compare_group_means_anova"),
     "GROUP_DISTRIBUTION_DIFFERENCE": ("compare_two_group_distributions",),
     "NUMERIC_ASSOCIATION": ("assess_numeric_association", "fit_simple_regression"),
-    "MODEL_RELATIONSHIP": ("fit_multiple_regression", "analyze_two_factor_anova"),
+    "MODEL_RELATIONSHIP": ("fit_multiple_regression", "select_regression_columns", "analyze_two_factor_anova"),
     "MEAN_VS_TARGET": ("compare_mean_to_target",),
     "SPECIFICATION_PERFORMANCE": ("assess_normal_process_capability",),
     "EVENT_PROPORTION": ("test_one_proportion_counts", "test_one_proportion_dataset"),

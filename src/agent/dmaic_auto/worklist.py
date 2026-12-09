@@ -51,18 +51,11 @@ class WorkList:
 
 
 def define_missing(sheet: Sheet, data: pd.DataFrame) -> tuple[str, ...]:
-    """06 §3: effect and population need a quote of the person; Define is closed only with the measure too. The
-    keys are those of `texts.SUGGEST` (delivery) and of the box's line `why.<key>` (`screen.stop_line`)."""
-    effect = sheet.quoted(sheet.effect)
+    """PIANO_COLLOQUIO_CONFERME §1: only the measure is mandatory; Define stops only without a measure in the data.
+    Effect and population no longer stop it (06 §3 replaced): the work starts with what was confirmed. The key is one
+    of `texts.SUGGEST` (delivery) and of the box's line `why.<key>` (`screen.stop_line`)."""
     measure = bool(sheet.measure_col) and sheet.measure_col in data.columns
-    missing = []
-    if not effect:
-        missing.append("vague_effect")
-    if not measure:
-        missing.append("vague_effect" if effect else "how_to_measure")
-    elif effect and not sheet.quoted(sheet.population):
-        missing.append("missing_population")
-    return tuple(dict.fromkeys(missing))
+    return () if measure else ("how_to_measure",)
 
 
 def reading(sheet: Sheet, data: pd.DataFrame, name: str) -> str:

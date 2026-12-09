@@ -108,15 +108,10 @@ def xbar_r_checks(data: pd.DataFrame, arguments: dict[str, Any]) -> ValidationRe
     sizes = data.loc[used].groupby(subgroup_col, sort=False).size()
     if len(sizes) < 2:
         return result([error(IssueCode.INSUFFICIENT_VALID_VALUES, "subgroup_col", "At least 2 subgroups are required.")])
-    if sizes.nunique() != 1:
+    if int(sizes.min()) < 2:
         return result([error(IssueCode.NOT_ESTIMABLE, "subgroup_col",
-                             "The X-bar R chart requires subgroups of constant size; sizes found: "
-                             + ", ".join(str(int(size)) for size in sorted(sizes.unique()))
-                             + ". The chart for subgroups of different sizes (X-bar S) is not available here.")])
-    size = int(sizes.iloc[0])
-    if not 2 <= size <= 10:
-        return result([error(IssueCode.NOT_ESTIMABLE, "subgroup_col",
-                             f"The subgroup size ({size}) must be between 2 and 10.")])
+                             f"{int((sizes < 2).sum())} subgroups have a single value: the chart of the subgroup means "
+                             "needs at least 2 values in every subgroup.")])
     errors = check_order(data, used, arguments, data[subgroup_col])
     warnings = _excluded(data, used, "missing measurement or subgroup") + _declared_order_warning(arguments)
     ranges = data.loc[used].groupby(subgroup_col, sort=False)[value_col].agg(lambda s: s.max() - s.min())

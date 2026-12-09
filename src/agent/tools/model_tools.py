@@ -203,7 +203,8 @@ def multiple_linear_regression_tool(data: pd.DataFrame, arguments: dict[str, Any
     Fit a multiple linear regression of one numeric response on predictors chosen by the user.
 
     Use this tool only when the user names a numeric response `y_col` and an explicit list
-    `x_cols` of up to ten predictors (no automatic selection); optional input is `alpha`.
+    `x_cols` of up to ten predictors, all kept in the model (to choose among candidate columns use
+    `multiple_regression_selection`); optional input is `alpha`.
     Categorical or boolean predictors are encoded with dummy variables (`drop_first=True`): the
     reference level and the encoded columns are declared in the result. Validation blocks constant
     or colliding predictors, perfect collinearity and too few observations after encoding. The

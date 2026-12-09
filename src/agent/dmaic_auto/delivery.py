@@ -944,6 +944,7 @@ def selection_fields(c) -> dict:
         row = {"column": source(name), **({"read by groups": True} if source(name) != name else {}),
                "terms": sel.get("terms", {}).get(name), "reading": r["reading"].replace("_", " "),
                **({"not separable from": [source(z) for z in r["from"]]} if "from" in r else {}),
+               **({"refused because": r["reason"]} if r["reading"] == "not_estimable" else {}),
                "p_value_alone": None if r["p_value_alone"] is None else _value(r["p_value_alone"])}
         if len(found) == 1:
             row |= {"coefficient": num(found[0]["coefficient"]), **bounds(found[0]["ci_low"], found[0]["ci_high"])}
@@ -955,10 +956,15 @@ def selection_fields(c) -> dict:
         if r.get("p_value_in_model") is not None:
             row["p_value_in_model"] = _value(r["p_value_in_model"])
         out.append(row)
+    k, limit = len(sel["candidates"]), sel.get("column_limit")
+    stopped = [source(n) for n in sel["candidates"] if n not in sel["columns"] and sel["reading"][n]["reading"] !=
+               "not_estimable"] if sel.get("column_limit_reached") and len(sel["columns"]) >= (limit or k + 1) else []
     return {"method": "full model" if sel["method"] == "full" else "forward selection (provisional criterion)",
             "test": "partial F test of the terms of each column (method of the application, provisional criterion)",
             "threshold": thr(sel["threshold"]), "columns in the model": [source(n) for n in sel["columns"]],
-            "columns": out, **({"residuals read": sel["residual_bend"] is not None} if "residual_bend" in sel else {})}
+            "columns": out, **({"residuals read": sel["residual_bend"] is not None} if "residual_bend" in sel else {}),
+            **({"column limit": limit, "full model over the column limit": k > limit,
+                "not tested beyond the column limit": stopped} if sel.get("column_limit_reached") else {})}
 
 
 # --- the fields of every closed action (file 17, step B, «una sola fonte») ---------------------------------------------
@@ -1391,10 +1397,18 @@ def _multiple_lines(project: Project, c: Closed, f: dict) -> list[tuple[str, str
         elif r["reading"] == "not separable":
             text = T.LINES["multiple.not_separable"].format(col=r["column"], others=cols(r["not separable from"]),
                                                             pa=alone, coef=coef)
+        elif r["reading"] == "not estimable":
+            text = T.LINES["multiple.not_estimable"].format(col=r["column"], reason=r["refused because"])
         else:
             text = T.LINES["multiple.does_not_hold"].format(col=r["column"], pa=alone, coef=coef, pm=T.WHAT[
                 "in_model"].format(p=p_text(in_model)) if in_model is not None else "")
         out.append((f"multiple.column:{r['column']}", text))
+    if f.get("full model over the column limit"):
+        out.append(("multiple.limit_full", T.LINES["multiple.limit_full"].format(limit=f["column limit"],
+                                                                                 k=len(f["columns"]))))
+    if f.get("not tested beyond the column limit"):
+        out.append(("multiple.limit_stopped", T.LINES["multiple.limit_stopped"].format(
+            limit=f["column limit"], cols=cols(f["not tested beyond the column limit"]))))
     return out + [("multiple.limits", T.LINES["multiple.limits"])]
 
 

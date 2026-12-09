@@ -117,8 +117,8 @@ WHAT = {  # the numbers of a test line, before «Test:»
     "change.group": "in `{g}` ", "point": "point {at}",
     "period.group": " in `{g}`",
     "method.full": "the full model",
-    "method.forward": "forward selection, because the full model could not be estimated with its residuals and "
-                      "every VIF",
+    "method.forward": "forward selection (a column enters when its partial F test is below the threshold and every "
+                      "VIF of the model stays below 5 with it)",
     "coefficient": "; coefficient {c}{interval}",
     "against": "; groups against `{ref}`: {groups}",
     "against_group": "`{g}` {c}{interval}",
@@ -266,7 +266,13 @@ LINES = {
                               "them, so these data do not separate their effects{coef}.",
     "multiple.does_not_hold": "`{col}`: does not hold at this threshold ({pa} alone{pm}){coef}; this is not proof "
                               "that it has no effect.",
-    "multiple.limits": "Limits of the method: a column left out of the model is not shown to have no effect; columns "
+    "multiple.not_estimable": "`{col}`: not estimable: the multiple regression refused it alone ({reason}).",
+    "multiple.limit_full": "The full model was not fitted: the multiple regression fits at most {limit} columns per "
+                           "model and there are {k} candidates.",
+    "multiple.limit_stopped": "The selection stopped at {limit} columns, the most the multiple regression fits per "
+                              "model: {cols} were not tested further.",
+    "multiple.limits": "Limits of the method: a column left out of the model may still have an effect (these data do "
+                       "not show that it has none); columns "
                        "that matter only together can stay out; each model uses the rows complete for its columns.",
     "diagnostics": "Diagnostics of the {name}: {parts}.",
     "not_examined": "Possible causes not examined: {cols}. The work did not look at them, so the data say nothing here "
@@ -445,10 +451,13 @@ ROLE_REASON = {"identifier": "A different value in every row: proposed by the ap
                "missing": "No valid role was proposed: not to be used until you choose a role."}
 
 ROLES_MEANING = (
-    "Roles of the columns: `measure` (the column that represents the effect), `cause` (a condition that could explain "
-    "the problem), `part_of_measure` (a column the measure is computed from, or that follows from it), `defect_type` "
-    "(a category of what went wrong), `order` (the true sequence of the observations), `subgroup` (it groups "
-    "observations taken together), `identifier`, `not_used`.")
+    "Roles of the columns: `measure` (the column that represents the effect), `cause` (a condition to examine: a "
+    "condition recorded with each row that could go with the problem, such as a line, a shift, a supplier, an operator, "
+    "a temperature), `part_of_measure` (a column the measure is computed from, or that follows from it), `defect_type` "
+    "(a category of what went wrong), `order` (the true sequence of the observations), `subgroup` (a rational "
+    "subgroup only: a code shared by the few samples taken together at the same moment, such as a sample number, for a "
+    "chart of the means of small groups; a line, a shift or a supplier is a condition to examine, never a subgroup), "
+    "`identifier`, `not_used`.")
 
 INTERVIEW_ASK = (
     "You are opening a Statistical Assessment. Read the person’s entire `message` together with the dataset "
@@ -471,8 +480,15 @@ INTERVIEW_ASK = (
     "who knows the process answer this from their experience or documentation? Would the answer change how I "
     "proceed?* Include it only if both answers are yes. Questions about what the data show — how large a "
     "deviation is, which group performs worse, which factors are associated with the outcome — are for Kachi to "
-    "investigate. Keep them out of the interview form. Preserve any comparison the person explicitly requests and "
-    "treat any explanation they suspect as a hypothesis.\n\n"
+    "investigate. Keep them out of the interview form. Never ask which conditions or causes could explain the "
+    "problem: Kachi examines every condition recorded in the file. Preserve any comparison the person explicitly "
+    "requests and treat any explanation they offer as a hypothesis to verify.\n\n"
+    "**These items are proposed, not asked, when you understand them.** The measure (the column to measure), the "
+    "requirement (for a measure in numbers a target value and specification limits; for a measure by categories the "
+    "desired value), the column of the time order of the rows, and the column of processes running side by side. The "
+    "next step proposes them from the message and the data, and the person confirms them in a box: ask about an item "
+    "only when neither the message nor the data let you understand it and the answer would change the "
+    "assessment.\n\n"
     "**Return the existing structured response.** Write `questions` in the person’s language, with a clear "
     "purpose for each question and at most 15 items. If the message and file suffice, return `questions: []`. "
     "Always return `language` and a proposed `role` for every column in `roles`, including when `questions` is "
@@ -501,8 +517,9 @@ INTERVIEW_FILL = (
     "on it.\n"
     "- `effect`, `population`: the person's words for what they observed and for the process, units and period. "
     "Keep a desired improvement, suspected explanation or requested analysis distinct from the observed effect.\n"
-    "- `measure_col` with `measure_quote` (the words that name or describe that column): only a column the person "
-    "indicates, never your choice; `measure_type` (`count` for a number of defects per unit) with `exposure_quote` "
+    "- `measure_col`: the column that represents the effect the person describes. Propose it when you understand it "
+    "from the message, the answers and the columns, also when the person did not name the column; the person confirms "
+    "it. `measure_quote`: the person's words it comes from, or empty; `measure_type` (`count` for a number of defects per unit) with `exposure_quote` "
     "(the words saying that every unit has the same exposure: same size, same surface, same period; or empty); "
     "`event` (for a yes/no measure, the value that counts, written as in the column); `direction` (`lower`, `higher` "
     "or `toward` a value to reach; `unsaid` when the person does not say which is better) with `direction_quote` (the "
@@ -515,13 +532,15 @@ INTERVIEW_FILL = (
     "groups of a column leave `other_group` empty, and `worse_group` too when no group is expected to be worse. "
     "Delegating the choice of comparison or method leaves the practical question in place and supplies no specific "
     "comparison to record.\n"
-    "- `reference_value` with `reference_quote`: a number the person wrote as the value to compare the measure with, "
-    "and their words that hold that number; "
+    "- `reference_value` with `reference_quote`: the target value of the measure, a number the person wrote (a "
+    "nominal value, a value to reach or to compare the measure with), and their words that hold it; "
     "`expected_side`: `above` or `below`, where the person expects the measure to be against it, otherwise empty.\n"
-    "- `spec_lower`, `spec_upper`: limits the person wrote as numbers; when the person says that the limits are in "
-    "the file, `spec_lower_col`, `spec_upper_col`: columns with the same numeric value in every row; `spec_quote`: "
-    "quote the person's own confirmation for a limit column or the passage containing a limit they wrote. "
-    "Only for a numeric measure.\n"
+    "- `spec_lower`, `spec_upper`: specification limits the person wrote as numbers; when the file holds them, "
+    "`spec_lower_col`, `spec_upper_col`: columns with the same numeric value in every row; `spec_quote`: the passage "
+    "holding a limit the person wrote, or their words on the limit columns. Only for a measure in numbers.\n"
+    "- `desired_value`: for a measure by categories (yes/no values, or text), the value the person wants, written as in "
+    "the column (for a column of defective pieces, the value of a good piece); empty when unknown. The value that "
+    "counts follows from it.\n"
     "- `no_defect_col`, `no_defect_value`, `no_defect_quote`: the value of a defect type column that means no "
     "defect, written as in the column.\n"
     "- `long_pairs`: the person's words saying that before and after are on different rows; `inadequate_part`: the "
@@ -530,7 +549,10 @@ INTERVIEW_FILL = (
     "- `stream_col` with `stream_reason` (a short line): the column whose values are processes running side by side "
     "(lines, machines, people), when the rows of the time order belong to them; each date or numeric column carries "
     "how many rows share their value with another row. Empty when all the rows form a process.\n"
-    "- `order_col` with `order_quote`: only when the person says that this column is the true order.\n"
+    "- `order_col` with `order_quote`: the date or numeric column that gives the true order in which the observations "
+    "were produced or measured, when the person says it or the columns make it clear; `order_quote` holds the person's "
+    "words on it, or is empty. `order_rows`: true only when the person says that the rows are already in time order. "
+    "Leave them empty when the order is not known.\n"
     "- `reliability` with `reliability_quote`. `not_verified` is the usual value: the person says nothing about how "
     "the measure is taken, does not know, says that it was never checked, or the data simply come from a system; then "
     "leave `reliability_quote` empty or copy those words. An assumption of reliability alone remains `not_verified`. "
@@ -563,6 +585,10 @@ INTERVIEW_FILL = (
     "- the person blames the new glue and no column records the glue: `cause_text` holds their words and `cause_col` "
     "is empty;\n"
     "- the rows are sorted by customer name: no `order_col`;\n"
+    "- the person asks why too many invoices are paid late, and the file has a 0/1 column `late`: `measure_col` is "
+    "`late`, `desired_value` is `0`;\n"
+    "- the file has `filled_at`, the moment each bottle was weighed, and `filler` with several fillers working at the "
+    "same time: `order_col` is `filled_at`, `stream_col` is `filler`;\n"
     "- the gauge readings were never compared with a reference: `not_verified`, with those words; the readings are "
     "exported from the plant system and nobody knows how they are collected: `not_verified`; the sensor is "
     "calibrated every week: `adequate`; the person says that the counter skips readings and its totals cannot be "
@@ -601,9 +627,9 @@ PARTIAL = {  # 06 §6.1 as changed by decision 4 of file 17 §4: the tests read 
     "reset": "To start a new work, press «Reset assessment»: it starts again from the interview.",
 }
 
-ROLE_LABEL = {"measure": "Measure", "cause": "Possible cause", "part_of_measure": "Part of the measure",
-              "defect_type": "Defect type", "order": "Time order", "subgroup": "Subgroup", "identifier": "Identifier",
-              "not_used": "Not to be used"}
+ROLE_LABEL = {"measure": "Measure", "cause": "Condition to examine", "part_of_measure": "Part of the measure",
+              "defect_type": "Defect type", "order": "Time order", "subgroup": "Rational subgroup",
+              "identifier": "Identifier", "not_used": "Not to be used"}
 READING_LABEL = {"groups": "By groups", "numeric": "Numeric"}
 TYPE_LABEL = {"numeric": "Number", "text": "Text", "date": "Date"}
 HEADER = {"column": "Column", "type": "Type", "distinct": "Distinct values", "missing": "Missing values",
@@ -615,7 +641,8 @@ CHOICE = {"measure_col": "Measure", "event": "Value that counts", "measure_type"
           "expected_side": "Where you expect the measure against the reference",
           "no_defect": "Value that means no defect", "stream_col": "Column of the processes running side by side",
           "cause_col": "Column that records your explanation", "comparison_col": "Column of your comparison",
-          "pair_before": "Column before (the same element measured again)", "pair_after": "Column after"}
+          "pair_before": "Column before (the same element measured again)", "pair_after": "Column after",
+          "order_col": "Time order", "desired": "Desired value"}
 OPTION = {True: "Yes", False: "No", "lower": "Lower is better", "higher": "Higher is better",
           "toward": "Toward a value",
           "mean": "Mean", "median": "Median", "unsaid": "Not said", "variability": "Variability",
@@ -633,7 +660,8 @@ WRITE = {"effect": "Effect, in your words",
          "change": "Change during the period of the data, in your words",
          "long_pairs": "Before and after on different rows, in your words",
          "inadequate_part": "Part of the data where the measure is wrong, in your words",
-         "reference": "Reference value: write the number", "spec_lower": "Lower specification limit: write the number",
+         "reference": "Target value: write the number, or leave it empty",
+         "spec_lower": "Lower specification limit: write the number",
          "spec_upper": "Upper specification limit: write the number"}
 NOT_READ = {  # correction 2 of file 15: what the interview read in the model's proposal and did not keep
     "measure_col": "Measure", "direction": "Direction of improvement", "magnitude": "Magnitude that matters",
@@ -643,7 +671,7 @@ NOT_READ = {  # correction 2 of file 15: what the interview read in the model's 
     "reliability": "Reliability of the measure", "cause_text": "Your explanation",
     "cause_col": "Column that records your explanation", "solution": "Proposed solution",
     "change": "Change during the period of the data", "long_pairs": "Before and after on different rows",
-    "inadequate_part": "Measure inadequate for a part"}
+    "inadequate_part": "Measure inadequate for a part", "desired": "Desired value"}
 
 PAGE = {
     "define_original": "Original question",
@@ -655,16 +683,19 @@ PAGE = {
     "define_update_failed": "The draft could not be updated. Your clarifications and current choices are still here.",
     "assessment_message": "Message written by the Statistical Assessment.",
     "assessment_stopped": "You stopped the Statistical Assessment.",
-    "spec_observed": "Specification comparison for {measure}. Observed outside the confirmed limits: "
-                     "{outside} of {n} usable observations ({excluded} rows excluded).",
-    "spec_below": "{count} below the lower limit of {limit}.",
-    "spec_above": "{count} above the upper limit of {limit}.",
-    "spec_min": "Specification comparison for {measure}. The observed minimum of {extreme} is below the lower "
-                "limit of {limit}. At least {minimum_count} observation was outside the limits. The total is unmeasured.",
-    "spec_max": "Specification comparison for {measure}. The observed maximum of {extreme} is above the upper "
-                "limit of {limit}. At least {minimum_count} observation was outside the limits. The total is unmeasured.",
-    "spec_unmeasured": "Specification comparison for {measure}. The total outside the confirmed limits is "
-                       "unmeasured. No validated result counted observations against those limits for this measure.",
+    "assessment_error": "The Statistical Assessment stopped because of an error of the application.",
+    "required_selection": "Step required in Analyze: the multiple linear regression with selection of the columns, "
+                          "`{y}` against every possible cause ({cols}).",
+    # what came of a question of the Statistical Assessment, in place of the chat's text (PROMPT_GIUDICE_E_DOMANDE.md,
+    # second version): the analyses run and those refused by the application are shown as in the chat
+    "step_too_many": "Not run: the question asked for {n} analyses, at most five.",
+    "step_too_many_divided": "Not run: the question asked for {asked} analyses; each chart over time and each "
+                             "capability on the measure runs once for each of the {k} processes, so they became {n}, "
+                             "at most five.",
+    "step_not_possible": "Not run: not part of this step. Reason: {reason}",
+    "step_already_done": "Already done: {refs}",
+    "step_no_analysis": "No analysis was run for this question.",
+    "step_proceed": "Yes, go ahead with the analyses you proposed.",
     "no_summary": "The assessment ended without a phase summary.",
     "questions": "Answer in the form below: a box for each question and a free note at the end, all optional, then "
                  "press «Submit answers». Under the form, the role proposed for each column: you can change it after "
@@ -695,17 +726,35 @@ PAGE = {
     "share": "Magnitude: the share of rows with the value that counts.",
     "comparison": "Your comparison: «{text}», on `{col}`.",
     "comparison.none": "You did not ask for a specific comparison.",
-    "comparison.reference": "The comparison I read is with the reference value; the groups of `{col}` are read as a "
-                            "possible cause, like the other columns, with the threshold of the causes.",
     "comparison.pairs": "The comparison I read is between before and after; the groups of `{col}` are read as a "
                         "possible cause, like the other columns, with the threshold of the causes.",
     "explanation": "Your explanation: «{text}».",
     "explanation.none": "You gave no explanation of your own.",
     "solution": "Proposed solution: «{text}».",
-    "counter": "Possible causes: {k} (at most 30).",
-    "over": "More than 30 possible causes: «Confirm columns» stays off until some columns change role.",
-    "locked": "`{col}` keeps its role: the measure is chosen above and the column of your comparison is fixed by the "
-              "interview.",
+    "counter": "Conditions to examine: {k} (at most 30).",
+    "over": "More than 30 conditions to examine: «Confirm columns» stays off until some columns change role.",
+    "locked": "`{col}` keeps its role: the measure, the time order and the column of the processes running side by side "
+              "are chosen above, and the column of your comparison is fixed by the interview.",
+    "order.fixed": "`{col}` cannot become the time order in the table: choose the time order above.",
+    "order.same": "`{col}` is the measure, so it cannot also be the time order: «Confirm columns» stays off until you "
+                  "choose another time order.",
+    "requirement": "Requirement, if there is any (each part can stay empty):",
+    "from_words": "From your words: «{text}».",
+    "no_desired": "No desired value",
+    "desired.counts": "Value that counts: {v} of `{col}`, the value that is not the desired value; fewer is better.",
+    "limits.type": "The specification limits {limits} suit a measure in numbers, not `{col}`: remove them or choose "
+                   "another measure. «Confirm columns» stays off until then.",
+    "desired.type": "The desired value «{v}» suits a measure by categories, not `{col}`: choose «No desired value» or "
+                    "another measure. «Confirm columns» stays off until then.",
+    "desired.value": "The desired value «{v}» is not a value of `{col}`: choose among its values, or «No desired "
+                     "value». «Confirm columns» stays off until then.",
+    "desired.needed": "`{col}` has more values than a yes/no column: choose the desired value, and the application measures the "
+                      "rows with a different value. «Confirm columns» stays off until then.",
+    "no_order": "No time order",
+    "row_order": "The rows are already in time order",
+    "desired_flag": "I added to your table the column `{col}`: 1 where `{source}` has a value other than the desired "
+                    "value ({v}), 0 where it has the desired value, empty where it has no value. It is the measure of the "
+                    "assessment.",
     "measure.fixed": "`{col}` cannot become the measure in the table: choose the measure above.",
     "measure.comparison": "`{col}` is the column of your comparison, so it cannot also be the measure: «Confirm "
                           "columns» stays off until you choose another measure.",
@@ -729,7 +778,8 @@ PAGE = {
     "specs": "Specification limits: {limits}.",
     "inadequate_part": "Measure inadequate for a part: «{text}».",
     "change": "Change during the period of the data: «{text}».",
-    "charts": "Charts over time: {k}, a chart for each value of `{col}`.",
+    "charts": "Processes running side by side: {k}, the values of `{col}`. At the confirmation the application adds a "
+              "column of `{y}` for each of them, and the charts over time are made on those columns.",
     "stream_reason": "Why this column: {reason}",
     "stream.same": "The column of the processes running side by side cannot be the measure or the time order: "
                    "«Confirm columns» stays off until you choose another column.",
@@ -755,6 +805,83 @@ PAGE = {
     "why.inadequate": "You judged the measure inadequate: if it can be trusted, choose another value in «{label}».",
     "why.inadequate_part": "You said that the measure is inadequate for a part («{text}»): if that part must not stop "
                            "the work, choose «{remove}» in «{label}».",
+}
+FACTS = {  # the counts Python computed at the confirmation (PIANO_COLLOQUIO_CONFERME §3): translated at the end
+    "whole": "On the whole file",
+    "process": "On the process `{stream}` = {value}",
+    "limits": "{where}, counted by the application on `{col}`: {outside} of {n} values outside the confirmed limits "
+              "({pct}%): {sides}. Values not counted, empty or infinite: {empty}.",
+    "below": "{count} below the lower limit of {limit}",
+    "above": "{count} above the upper limit of {limit}",
+    "share": "{where}, counted by the application on `{col}`: {k} of {n} rows have the value that counts, {value} "
+             "({pct}%). Empty values not counted: {empty}.",
+}
+LIMITS = {  # the comparisons with the confirmed limits or target, signs computed by Python (PIANO_ACCORTEZZE.md, step D)
+    "head": "{where}, compared by the application ({ref}): the {what} of `{col}` is {value}:",
+    "mean": "mean",
+    "level": "level",
+    "lower>": "above the lower limit of {limit} ({value} > {limit})",
+    "lower<": "below the lower limit of {limit} ({value} < {limit})",
+    "lower=": "equal to the lower limit of {limit}",
+    "upper<": "below the upper limit of {limit} ({value} < {limit})",
+    "upper>": "above the upper limit of {limit} ({value} > {limit})",
+    "upper=": "equal to the upper limit of {limit}",
+    "target>": "above the target of {limit} ({value} > {limit})",
+    "target<": "below the target of {limit} ({value} < {limit})",
+    "target=": "equal to the target of {limit}",
+}
+RELIABILITY = {  # the reliability of the measure as confirmed in Define (PIANO_ACCORTEZZE.md, step D)
+    "not_verified": "Reliability of the measure `{col}`: not verified. Nobody confirmed in Define that the measure can be "
+                    "trusted, so every result rests on a measure whose reliability is unknown.",
+    "adequate": "Reliability of the measure `{col}`: confirmed as adequate by you in Define.",
+}
+WHERE = {  # where to look first, in the order computed from the selection (PIANO_ACCORTEZZE.md, decision 5)
+    "head": "Where to look first, in the order of the share of the variability of `{y}` each condition adds in the "
+            "selection of the columns ({ref}):",
+    "item": "`{col}` (R² added {r2})",
+    "association": "It is an order of association in these data, not of cause.",
+}
+FLAGGED = ("Check of the application: this sentence of the answer above contradicts a result of the assessment, and is "
+           "kept here as a limit:")
+FLAGGED_LINE = "The result it contradicts: {line}"
+HYPOTHESIS = {  # the line on the person's hypothesis, read from the register: translated at the end
+    "head": "Your hypothesis «{words}»: ",
+    "untestable": "not verifiable from the data: no column of the file records it.",
+    "not_run": "not verified: the selection of the columns that examines `{col}` was not run.",
+    "refused": "not verified: the selection of the columns that examines `{col}` was refused by the tool ({ref}).",
+    "not_examined": "not verified: the selection of the columns did not examine `{col}`.",
+    "holds": "the data support it: `{col}` holds in the selection of the columns ({ref}). It is an association in these "
+             "data, not a proof of cause.",
+    "does_not_hold": "the data do not support it: `{col}` does not hold in the selection of the columns ({ref}). This "
+                     "does not show that it has no effect.",
+    "not_separable": "the data cannot tell it apart: `{col}` is not separable from {others} ({ref}).",
+    "not_estimable": "not verifiable from the data: `{col}` is not estimable in the selection of the columns ({ref}: "
+                     "{reason}).",
+}
+SELECTION = {  # the final text of the required selection (plan «registro e metodo», phase 3, point 7): translated at the end
+    "head": "Multiple linear regression with selection of the columns ({ref}), required in Analyze: `{y}` against its {k} "
+            "possible causes.",
+    "model": "Chosen model: {cols}, by {method}; R² {r2}, on {n} of the {rows} rows.",
+    "full": "the full model with every candidate",
+    "forward": "forward selection, in their order of entry (a column enters when its partial F test is below the "
+               "threshold and every VIF of the model stays below 5 with it)",
+    "no_model": "No column passes the threshold of the selection: there is no chosen model. This does not show that the "
+                "columns have no effect.",
+    "holds": "holds",
+    "does_not_hold": "does not hold",
+    "not_separable": "not separable from {others}",
+    "vif": " ({reason})",
+    "not_estimable": "not estimable ({reason})",
+    "numbers_in_model": " (p-value in the model {p_model}, R² added {r2}; alone {p_alone})",
+    "numbers_alone": " (p-value alone {p_alone})",
+    "limit": "The limit of {limit} columns of the multiple regression stopped part of the selection.",
+    "two_values": "`{y}` has two values: every model is a linear regression on 0/1, not a logistic regression.",
+    "association": "These are associations in these data, not causes: a column that does not hold may still have an "
+                   "effect, because these data do not show that it has none.",
+    "refused": "Multiple linear regression with selection of the columns ({ref}), required in Analyze: not possible on "
+               "`{y}` with these data. The tool refused it: {reason}",
+    "not_run": "Multiple linear regression with selection of the columns, required in Analyze: not run on `{y}` ({reason}).",
+    "stopped": "you stopped the assessment before it was run",
 }
 PROGRESS = {  # under the chat, in English like the buttons and the spinner; the steps of the cycle are not known ahead
     "chain": "{stage} · {criterion} · Exchanges left: {left}",
@@ -911,9 +1038,11 @@ GIVES = {  # what an operation gives in its configuration, in words (file 20 §2
     ("test", "wilcoxon_test", None): "the number of pairs, the median difference and the p-value; no interval",
     ("test", "simple_linear_regression", None): "the slope with its 95% interval and p-value, R squared, and whether "
                                                 "the residuals bend or fan out",
-    ("multiple", "multiple_linear_regression", None): "the columns kept by forward selection, their coefficients with "
-                                                      "95% intervals, R squared and whether the residuals bend or fan "
-                                                      "out",
+    ("multiple", "multiple_linear_regression", None): "the columns kept by forward selection with every VIF below 5, "
+                                                      "their coefficients with 95% intervals, R squared and whether "
+                                                      "the residuals bend or fan out; a column the regression refused "
+                                                      "alone is read as not estimable, and the column limit of the "
+                                                      "regression is stated when it stops the method",
     ("chart", "boxplot_chart", None): "a box plot for the delivery; no values to read",
     ("chart", "scatter_chart", None): "a scatter plot for the delivery; no values to read",
     ("diagnostics", "simple_linear_regression", None): "the residual checks already computed: bend, fan and "

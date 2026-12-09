@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import pandas as pd
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.agent.conversation import with_known_language
 from src.agent.conversation_actions import quoted_request
@@ -38,6 +38,12 @@ class RoleProposal(BaseModel):
     reason: str
     modifiable: bool
     reading: Literal["groups", "numeric", ""]
+
+    @field_validator("reading", mode="before")
+    @classmethod
+    def _no_reading(cls, value):
+        """A null reading means no reading, as the empty string (seen with Mistral, 10 December 2026)."""
+        return "" if value is None else value
 
 
 class Questions(BaseModel):
@@ -108,6 +114,8 @@ class Filled(BaseModel):
     roles: list[RoleProposal]
     links: list[Link] = Field(default_factory=list)
     project_question: str | None = None
+    order_rows: bool = False  # PIANO_COLLOQUIO_CONFERME §1: «the rows are already in time order»
+    desired_value: str = ""  # the requirement of a measure by categories: the value the person wants
 
 
 @dataclass
@@ -288,12 +296,35 @@ def fill(opening: Opening, answers: list[str], note: str, data: pd.DataFrame,
             if payload["note_changed"]:
                 changed.append((note, context.note_topics, context.note_columns))
             sheet = _current_measure_fields(filled, sheet, previous, changed)
+        else:
+            sheet = _not_lost(sheet, previous)
     sheet = replace(sheet, context=context)
     return sheet, log, not_read(filled, sheet)
 
 
 def _current_measure_fields(candidate, sheet, previous, changed):
-    """Keep earlier parameters with their Y. To move or add one, use words linked to this Y in the new inputs."""
+    """Keep earlier parameters with their Y. To move or add one, use words linked to this Y in the new inputs. The
+    requirement (target value, limits, desired value), the time order and the parallel processes are never lost when
+    the sheet is filled again (PIANO_COLLOQUIO_CONFERME §2): a new reading replaces them, an empty one keeps them; one
+    that does not suit the new measure stays visible in the box with its reason."""
+    return _not_lost(_current_parameters(candidate, sheet, previous, changed), previous)
+
+
+def _not_lost(kept, previous):
+    """The four items of the top of the box, read at an earlier filling, that the new reading left empty."""
+    carried = {name: getattr(previous, name) for name in ("specs", "spec_columns", "reference_value", "expected_side",
+                                                           "desired", "target")
+               if getattr(kept, name) in (None, (None, None)) and getattr(previous, name) not in (None, (None, None))}
+    if carried.get("specs") is not None and "spec_columns" not in carried:
+        carried["spec_columns"] = previous.spec_columns
+    if not kept.order_col and not kept.row_order and (previous.order_col or previous.row_order):
+        carried.update(order_col=previous.order_col, row_order=previous.row_order)
+    if not kept.stream_col and previous.stream_col and previous.stream_col != kept.measure_col:
+        carried.update(stream_col=previous.stream_col, stream_reason=previous.stream_reason)
+    return replace(kept, **carried)
+
+
+def _current_parameters(candidate, sheet, previous, changed):
     measure = sheet.measure_col
     same = measure == previous.measure_col
 
@@ -372,6 +403,7 @@ def not_read(f: Filled, sheet: Sheet) -> dict[str, str]:
                "comparison": joined(f.comparison_col, f.worse_group, f.other_group) if f.comparison_col.strip()
                and not sheet.comparison_col else "",
                "order_col": f.order_col if not sheet.order_col else "",
+               "desired": f.desired_value if sheet.desired is None else "",
                "stream_col": f.stream_col if not sheet.stream_col else "",
                "no_defect": f.no_defect_value if sheet.no_defect is None else "",
                "cause_col": f.cause_col if sheet.cause_text and not sheet.cause_col else ""}
@@ -414,19 +446,27 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
     cause_text, solution = said("cause", f.cause_text), said("solution", f.solution)
     measure_quote, comparison_quote = said("measure quote", f.measure_quote), said("comparison quote",
                                                                                  f.comparison_quote)
-    measure = column("measure", f.measure_col) if measure_quote else None
+    # PIANO_COLLOQUIO_CONFERME §2: the model proposes the measure when it understands it, also when the person did not
+    # name the column; the person confirms it in the box. Python checks only that it is a column of the file.
+    measure = column("measure", f.measure_col)
     if f.measure_col and not measure:
         log.append(f"measure {f.measure_col!r} not valid: Define stays open")
     kind_of = f.measure_type if measure else "numeric"
     if kind_of == "count" and not is_count(data[measure]):
         log.append(f"measure type 'count' for {measure!r}: not non-negative whole numbers, numeric")
         kind_of = "numeric"
-    event = None
+    event = desired = None
+    if measure and f.desired_value.strip():  # the requirement of a measure by categories (PIANO_COLLOQUIO_CONFERME §1)
+        desired = value_of(data, measure, f.desired_value)
+        if desired is None:
+            log.append(f"desired value {f.desired_value!r} is not a value of {measure!r}: not read")
     if kind_of == "yes_no":
         event = value_of(data, measure, f.event)
-        if event is None:
-            log.append(f"event {f.event!r} is not a value of {measure!r}: measure not valid")
-            measure, kind_of = None, "numeric"
+        values = levels(data[measure], len(data))
+        if desired is not None and len(values) == 2:  # the value that counts is the other one, the direction «lower»
+            event = next(v for v in values if v != desired)
+        if event is None:  # the measure stays: the person chooses the value that counts in the box
+            log.append(f"event {f.event!r} is not a value of {measure!r}: value that counts to be chosen")
     pairs = tuple(f.paired_columns) if f.paired_columns and said("pairs quote", f.paired_quote) else None
     if pairs and not (len(pairs) == 2 and len(set(pairs)) == 2 and measure in pairs and kind_of == "numeric"
                       and all(c in columns and kind(data[c]) == "numeric" for c in pairs)):
@@ -450,38 +490,44 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
         if not whole and (worse is None or other is None or worse == other):
             log.append(f"groups {f.worse_group!r}, {f.other_group!r} are not values of {comparison!r}: no comparison")
             comparison = worse = other = None
-    order = column("order", f.order_col) if said("order quote", f.order_quote) else None
+    order_words = said("order quote", f.order_quote)  # the words it comes from, when the person said it
+    order = column("order", f.order_col)
+    if order and order in (measure, *(pairs or ())):
+        log.append(f"order column {order!r} is the measure: no order")
+        order = None
+    row_order = bool(f.order_rows) and not order
     reliability = f.reliability if f.reliability != "not_verified" and said("reliability quote",
                                                                             f.reliability_quote) else "not_verified"
     if reliability != f.reliability:
         log.append(f"reliability {f.reliability!r} without the person's words: not_verified")
     cause_col = column("cause column", f.cause_col) if cause_text else None
-    specs, sources = None, (None, None)
-    spec_words = ((f.spec_lower + f.spec_upper + f.spec_lower_col + f.spec_upper_col).strip()
-                  and said("specification quote", f.spec_quote))
-    if spec_words:
+    # PIANO_COLLOQUIO_CONFERME §2: the numbers of the requirement are among those the person wrote, in any of their
+    # messages, or columns of the file with one value; whether they suit the measure is said in the box, which keeps
+    # «Confirm columns» off until the person corrects them (nothing is emptied in silence)
+    written = "\n".join(messages)
+    specs, sources, requirement_words = None, (None, None), ""
+    if (f.spec_lower + f.spec_upper + f.spec_lower_col + f.spec_upper_col).strip():
+        requirement_words = said("specification quote", f.spec_quote)  # shown in the box, never required
         given = ((f.spec_lower, f.spec_lower_col), (f.spec_upper, f.spec_upper_col))
-        sides = [(number_said(w, spec_words), None) if w.strip() else (single_value(data, column("spec", n)), n or None)
+        sides = [(number_said(w, written), None) if w.strip() else (single_value(data, column("spec", n)), n or None)
                  for w, n in given]
         bad = [w or n for (w, n), (v, _) in zip(given, sides) if (w.strip() or n) and v is None]
         (low, low_col), (high, high_col) = sides
-        if bad or kind_of != "numeric" or (low is None and high is None) or (None not in (low, high)
-                                                                             and not low < high):
-            log.append(f"specification limits {bad or [low, high]!r} discarded: not numbers the person wrote in the "
-                       "words quoted for them nor columns with a value in every row, not for this measure, or lower "
-                       "not below upper")
+        if bad or (low is None and high is None) or (None not in (low, high) and not low < high):
+            log.append(f"specification limits {bad or [low, high]!r} discarded: not numbers the person wrote nor "
+                       "columns with a value in every row, or lower not below upper")
         else:
             specs, sources = (low, high), (low_col, high_col)
-    reference_words = said("reference quote", f.reference_quote) if f.reference_value.strip() else ""
-    reference = number_said(f.reference_value, reference_words) if reference_words else None
+    reference = number_said(f.reference_value, written) if f.reference_value.strip() else None
+    if f.reference_value.strip():
+        reference_words = said("reference quote", f.reference_quote)  # shown in the box, never required
+        requirement_words = "; ".join(dict.fromkeys(w for w in (requirement_words, reference_words) if w))
     if f.reference_value.strip() and reference is None:
-        log.append(f"reference_value {f.reference_value!r} discarded: no number the person wrote in the words quoted "
-                   "for it")
-    for name, words in (("the target", target), ("the specification limit", f.spec_quote.strip() if specs else "")):
-        if reference is not None and words and (quoted_request(f.reference_quote, words)
-                                                or quoted_request(words, f.reference_quote)):
-            log.append(f"reference_value {f.reference_value!r} discarded: its words are {name}, not a comparison")
-            reference = None
+        log.append(f"reference_value {f.reference_value!r} discarded: no number the person wrote")
+    if reference is not None and specs and reference in specs and f.spec_quote.strip() and (
+            quoted_request(f.reference_quote, f.spec_quote) or quoted_request(f.spec_quote, f.reference_quote)):
+        log.append(f"reference_value {f.reference_value!r} discarded: its words are the specification limit")
+        reference = None
     if reference is not None and kind_of == "yes_no" and ("%" in f.reference_value or reference > 1):
         reference /= 100  # a share written as a percentage
     no_defect = None
@@ -504,12 +550,14 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
     dropped = {name: roles[name].role for name in causes or {} if roles[name].role in ("not_used", "subgroup")
                and reasons[name][1] == "model" and not named(name, messages)}  # 06 §3.1: possible causes not named
     measures = (*(pairs or (measure,)),)
-    for name, role in roles.items():  # coherence: a single measure and a single order, fixed by the person's words
+    for name, role in roles.items():  # coherence: a single measure and a single order, those of the top of the box
         if role.role in ("measure", "order") and name not in (*measures, order):
-            log.append(f"role {role.role!r} of {name!r} without the person's words: not_used")
+            log.append(f"role {role.role!r} of {name!r} is not the measure or the order of the box: not_used")
             roles[name] = Column("not_used")
     if order:
         roles[order] = Column("order")
+    if stream:  # the column of the parallel processes is a condition to examine, locked in the table
+        roles[stream] = normalized(data, stream, "cause", roles[stream].modifiable, roles[stream].reading or "")
     for name in measures if measure else ():
         roles[name] = Column("measure")
     if comparison:
@@ -522,6 +570,8 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
     direction = f.direction if f.direction != "unsaid" and said("direction quote", f.direction_quote) else "unsaid"
     if direction != f.direction:
         log.append(f"direction {f.direction!r} without the person's words: unsaid")
+    if desired is not None and kind_of == "yes_no":
+        direction = "lower"  # the value that counts is not the desired one: fewer is better
     asked = f.magnitude in ("mean", "median", "variability") and said("magnitude quote", f.magnitude_quote)
     if f.magnitude in ("mean", "median", "variability") and not asked:
         log.append(f"magnitude {f.magnitude!r} without the person's words: unsaid")
@@ -540,12 +590,17 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
                  long_pairs=said("long pairs", f.long_pairs), inadequate_part=said("inadequate part",
                                                                                    f.inadequate_part),
                  change=change, stream_col=stream, stream_reason=f.stream_reason.strip() if stream else "",
-                 project_question=(f.project_question or "").strip())
+                 project_question=(f.project_question or "").strip(), row_order=row_order, desired=desired,
+                 words={k: v for k, v in (("measure", measure_quote if measure else ""),
+                                          ("requirement", requirement_words),
+                                          ("order", order_words if order or row_order else "")) if v})
 
 
 def locked(sheet: Sheet) -> set[str]:
-    """06 §3.1: the measure (both columns for pairs) and the column of the person's comparison cannot change role."""
-    return {name for name in (sheet.measure_col, sheet.comparison_col, *(sheet.pairs or ())) if name}
+    """06 §3.1: the measure (both columns for pairs) and the column of the person's comparison cannot change role; the
+    time order and the parallel processes neither: their one source is the box (PIANO_COLLOQUIO_CONFERME §1)."""
+    return {name for name in (sheet.measure_col, sheet.comparison_col, *(sheet.pairs or ()), sheet.order_col,
+                              sheet.stream_col) if name}
 
 
 def confirm_roles(sheet: Sheet, changes: dict[str, Column]) -> Sheet:
@@ -562,10 +617,10 @@ def confirm_roles(sheet: Sheet, changes: dict[str, Column]) -> Sheet:
                                                                                   *(sheet.pairs or ()))]
     if measures:
         raise ValueError(f"The measure is fixed in the interview: {measures} cannot become a measure.")
-    orders = [n for n, c in columns.items() if c.role == "order"]
-    if len(orders) > 1:
-        raise ValueError(f"A time order column at most: {orders}.")
+    orders = [n for n, c in columns.items() if c.role == "order" and n != sheet.order_col]
+    if orders:  # PIANO_COLLOQUIO_CONFERME §1: the order comes from the box only, never from the table
+        raise ValueError(f"The time order is chosen in the box: {orders} cannot become the order.")
     causes = sum(c.role == "cause" for c in columns.values())
     if causes > MAX_CAUSES:
         raise ValueError(f"{causes} possible causes: at most {MAX_CAUSES}.")
-    return replace(sheet, columns=columns, order_col=orders[0] if orders else None)
+    return replace(sheet, columns=columns)

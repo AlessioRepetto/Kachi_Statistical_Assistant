@@ -211,3 +211,21 @@ def multiple_regression_checks(data: pd.DataFrame, arguments: dict[str, Any]) ->
         warnings.append(error(IssueCode.EXCLUDED_ROWS, "x_cols",
                               f"{excluded} rows will be excluded because of missing, non-numeric or infinite values in Y or in the X columns."))
     return result(errors, warnings)
+
+
+def multiple_regression_selection_checks(data: pd.DataFrame, arguments: dict[str, Any]) -> ValidationResult:
+    """The selection of the columns: Y outside the candidates, the columns read by groups among them, and at least one
+    model the registered multiple regression can estimate (otherwise the refusal says why, column by column)."""
+    from src.agent.tools.selection_tools import refusal
+
+    y_col, x_cols, groups = arguments["y_col"], arguments["x_cols"], arguments.get("group_cols") or []
+    if y_col in x_cols:
+        return result([error(IssueCode.INVALID_PARAMETER, "x_cols",
+                             "The response Y cannot also be among the candidate columns.")])
+    outside = [column for column in groups if column not in x_cols]
+    if outside:
+        return result([error(IssueCode.INVALID_PARAMETER, "group_cols",
+                             "The columns to read by groups must be among the candidate columns: "
+                             + ", ".join(outside) + ".")])
+    reason = refusal(data, y_col, x_cols, groups, arguments["alpha"])
+    return result([error(IssueCode.NOT_ESTIMABLE, "x_cols", reason)] if reason else [])

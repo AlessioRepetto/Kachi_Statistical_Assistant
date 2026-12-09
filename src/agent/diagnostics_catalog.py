@@ -145,6 +145,16 @@ DIAGNOSTICS: dict[str, dict[str, tuple]] = {
         "available": (*REGRESSION, ("VIF of the predictors (warning if > 5)", TABLE, "vif"),
                       ("dummy coding of the non-numeric predictors", TABLE, "encoding"), *RESIDUAL_READING),
         "not_verified": REGRESSION_NOT_VERIFIED},
+    "multiple_regression_selection": {
+        "available": (("reading of every candidate column with its p-values and the R² it adds", TABLE, "candidates"),
+                      ("steps of the forward selection", TABLE, "steps"),
+                      ("columns refused at a step, with the reason", TABLE, "not_tested"),
+                      ("whether the column limit of the regression stopped the method", METRIC,
+                       "column_limit_reached"),
+                      ("coefficients of the final model", TABLE, "coefficients"),
+                      ("VIF of the final model (warning if > 5)", TABLE, "vif"), *RESIDUAL_READING),
+        "not_verified": (*REGRESSION_NOT_VERIFIED,
+                         "that the provisional criterion of the application is the best choice for these data")},
     "pareto_analysis": {
         "available": (("cumulative percentages and vital few", TABLE, "pareto"), ("Pareto chart", FIGURE, "pareto_chart")),
         "not_verified": ("root causes of the categories (the Pareto ranks, it does not explain)",)},

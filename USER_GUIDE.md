@@ -6,7 +6,7 @@ This guide describes the behavior currently implemented in the application. It d
 
 - **dataset pages**, which operate on the DataFrame loaded through Data Upload;
 - **structured manual tools**, such as Cause & Effect Matrix and FMEA, which use information entered directly on their page;
-- **AI Assistant capabilities**, which can execute only explicitly registered and validated analyses (40 capabilities covering the functions of pages 01–14), while also answering page-usage questions from this guide.
+- **AI Assistant capabilities**, which can execute only explicitly registered and validated analyses (41 capabilities covering the functions of pages 01–14), while also answering page-usage questions from this guide.
 
 The application supports analytical work but does not replace process knowledge, measurement-system evaluation, experimental discipline, or expert review.
 
@@ -256,13 +256,17 @@ Choose numeric response Y and a different numeric X, then click **Run regression
 
 Choose numeric Y and one or more numeric or categorical predictors. Categorical predictors are dummy encoded with `drop_first=True`. The implementation requires at least five complete rows before encoding and enough observations relative to the encoded parameter count. It also produces VIF values; the page warns when VIF exceeds 5.
 
+### Multiple linear regression with selection of the columns
+
+Choose numeric Y and at least two candidate columns, numeric or categorical; numeric candidates can be read by groups (each value becomes a group compared with the reference group). Click **Run selection**. The page keeps the candidates that explain Y together: the full model when it can be estimated with its residuals and every VIF, otherwise forward selection, where at each step the column with the lowest p-value enters if it is below alpha divided by the number of candidates. The p-value of a column is that of the partial F test of all its terms (the model with and without it, on the same rows), shown with the R² it adds. Each candidate holds, does not hold, cannot be separated from another (it matters alone, not together with it) or is not estimable (the regression refuses it alone, with the reason). The page shows the steps, the columns refused at a step, the rows used and left out, the coefficients, VIF and residual charts of the final model. Every model is the multiple regression above, so at most 10 columns per model: when that limit stops the selection, the page says so. A Y with two values is fitted as a linear regression on 0/1. When no model can be estimated the selection is refused with the reason of every column. The criterion is provisional, a method of the application: a column left out is not shown to have no effect.
+
 ### Limitations and common mistakes
 
 Regression does not establish causality. Check functional form, independence, residual variance, residual distribution when inference matters, influential observations, collinearity, encoding choices, and extrapolation range. High R² alone does not validate the model.
 
 ### AI Assistant availability
 
-`correlation_matrix`, `simple_linear_regression` and `multiple_linear_regression` are executable. Predictors and response must be named; the assistant never claims causality.
+`correlation_matrix`, `simple_linear_regression`, `multiple_linear_regression` and `multiple_regression_selection` (the selection of the columns among candidates) are executable. Predictors or candidates and response must be named; the assistant never claims causality.
 
 ### What the assistant reads from the figures
 
@@ -464,7 +468,7 @@ One conversational assistant, answering in your language. It explains statistica
 
 ### What it can run
 
-Forty registered capabilities with typed contracts: descriptive and data-quality summaries, IQR outliers, normality (Shapiro-Wilk, Anderson-Darling), t-tests, Mann-Whitney, Wilcoxon, proportion tests (from counts or from the dataset), one- and two-way ANOVA, correlation, simple and multiple regression, Pareto, I-MR, Xbar-R, P and C charts, normal capability, Cause & Effect matrix and FMEA (tables from the **Structured data** panel), DOE design and analysis, and six exploratory charts (read in words: sections 03–07, 09, 10, 12, 13). A method the application does not implement (e.g. CUSUM/EWMA or logistic regression) is explained and declared not available here, never replaced or simulated.
+Forty-one registered capabilities with typed contracts: descriptive and data-quality summaries, IQR outliers, normality (Shapiro-Wilk, Anderson-Darling), t-tests, Mann-Whitney, Wilcoxon, proportion tests (from counts or from the dataset), one- and two-way ANOVA, correlation, simple and multiple regression, multiple regression with selection of the columns, Pareto, I-MR, Xbar-R, P and C charts, normal capability, Cause & Effect matrix and FMEA (tables from the **Structured data** panel), DOE design and analysis, and six exploratory charts (read in words: sections 03–07, 09, 10, 12, 13). A method the application does not implement (e.g. CUSUM/EWMA or logistic regression) is explained and declared not available here, never replaced or simulated.
 
 ### How a request is handled
 
@@ -563,9 +567,9 @@ It follows the first three stages of the DMAIC method: **Define** (the problem a
 
 1. Press **Start Statistical Assessment** under the chat.
 2. Write in the chat, in your own words and in any language, what you want to improve or understand. This first message sets the language of the whole assessment.
-3. Define opens under the chat. Your original question stays visible. Edit the **Project question** to describe the effect you want to measure. Check **Measure**, the column roles and any limits or event value that apply to the selected measure.
+3. Define opens under the chat. Your original question stays visible. Edit the **Project question** to describe the effect you want to measure. At the top of the box the assistant proposes four items, each with the words of yours it comes from: the **Measure**; the requirement (a target value and, for a measure in numbers, the specification limits; for a measure by categories, the **Desired value**); the **Time order** (a column, «the rows are already in time order», or none); the **Column of the processes running side by side** (none means a single process). Check or change them: only the measure is required.
 4. Answer any clarification questions you can and add a free note if needed. You can leave these boxes empty. After changing an answer or the note, press **Update the draft** and review the revised choices on the same screen.
-5. Review the editable roles table and press **Confirm columns** to start. Measure and Analyze receive the confirmed question and measure. Analyze also receives the available results for that measure, including the population used. If an observed value crosses a specification limit but no validated result gives the count, the delivery leaves the total open.
+5. Review the editable roles table and press **Confirm columns** to start: it confirms the four items and the roles together. The application then counts the values outside the limits, or the share of the value that counts, on the whole file and for each process, and gives these counts to the assistant before it writes; the delivery repeats them. With processes running side by side it adds to your table one column of the measure for each process, and the charts over time are made on those columns, one for each.
 6. The work runs. The chat input stays off and a line under the chat shows the stage and the analysis running, or that the assistant is choosing the next analyses. **Stop** is the only command.
 7. The **delivery** arrives in the chat, with the results under it. From then on the chat is the conversational assistant again: you can ask about the results, add them to the report or start a new assessment.
 
@@ -579,25 +583,25 @@ What the application read in your words, before any calculation:
 - your sentences the application kept as statements (your explanation, a proposed solution, a change during the period, a part where the measure is wrong, before and after on different rows), each with **Keep** or **Remove**;
 - what the application could not read in your words, or could not use with this file, each with a line «proposed …, not read»: the direction, the magnitude, the reliability, the time order and the other items with a menu above are changed there; the target, the reference value, the specification limits and your statements have a box where you write them (numbers as numbers); the comparison and the before/after columns have menus for the column and the groups, or for the two columns (the before column then becomes the measure).
 
-A line says, before you confirm, whether the work would stop and why, and what to change to avoid it.
+Changing the measure does not empty the target or the limits: a requirement that does not suit the new measure (limits on a yes/no measure, a desired value that is not in the column) stays visible with its reason, and **Confirm columns** stays off until you correct or remove it. A line says, before you confirm, whether the work would stop and why, and what to change to avoid it. The assistant does not ask for possible causes: it examines the conditions recorded in the file, and an explanation you give is a hypothesis it checks.
 
 ### The table of the roles
 
 One row per column, with its type, distinct and missing values, the proposed role and the reason for it. The roles:
 
 - **Measure**: the column that represents the effect (for a before/after comparison on the same rows, both columns);
-- **Possible cause**: a condition that could explain the problem; tick **Can be changed** when you could change it in the process; a numeric column with at most ten values is read **By groups** or **Numeric**;
+- **Condition to examine**: a condition recorded with each row that could go with the problem (a line, a shift, a supplier, a temperature); tick **Can be changed** when you could change it in the process; a numeric column with at most ten values is read **By groups** or **Numeric**;
 - **Part of the measure**: a column the measure is computed from, or that follows from it; never tested as a cause;
 - **Defect type**: what went wrong, used for a Pareto analysis;
-- **Time order**: the true sequence of the rows, for the charts over time;
-- **Subgroup**: units taken together, for the subgroup chart; never tested as a cause;
+- **Time order**: set by the choice at the top of the box, the only order of the charts over time;
+- **Rational subgroup**: a code shared by the few samples taken together at the same moment, for the subgroup chart; never tested as a cause (a line or a shift is a condition to examine);
 - **Identifier** and **Not to be used**: not used.
 
 The application proposes **Identifier** for a text or whole-number column with a different value in every row and **Not to be used** for a column with a single value; you can change both. The measure and the column of your comparison are locked. At most 30 possible causes: a counter shows them, and **Confirm columns** stays off beyond 30 or while a required choice is missing.
 
 ### What counts as your words
 
-Only your first message, your answers and your note are your words, each on its own: the text of a question never is, and a sentence split across two boxes is not found. An item whose quotation is not found in your words stays empty, and you see it before confirming. A reference value or a specification limit written as a number counts only when that number is in the sentence of yours that states it. The values that count (the event, the groups) are taken from the column itself. The measure is always your choice: the assistant never picks it.
+Only your first message, your answers and your note are your words, each on its own: the text of a question never is, and a sentence split across two boxes is not found. An item whose quotation is not found in your words stays empty, and you see it before confirming. A reference value or a specification limit written as a number counts only when that number is in the sentence of yours that states it. The values that count (the event, the groups) are taken from the column itself. The four items at the top of the box are proposed by the assistant, also when you did not name the column, and are yours once you confirm them.
 
 <!-- help-topic:statistical_assessment_work -->
 
@@ -607,7 +611,7 @@ Only your first message, your answers and your note are your words, each on its 
 
 After a data profile the assistant leads the work: at each step it chooses, among the analyses the application admits at that moment (a menu built from your answers, the data and fixed rules for each stage), from one to five analyses, or decides to advance, close or deliver. The stages go forward only. Nothing outside the menu runs, every calculation passes the same checks as in the conversation, and nothing is asked in the middle of the work. An analysis already done on the same data leaves the menu; a result can open new ones (the diagnostics of a regression, two periods after a change of the mean).
 
-- **Define** passes when the effect, the process with its units and the measure are in your words; otherwise the work stops before any calculation and the delivery says what is missing.
+- **Define** passes with a measure in the data; it stops before any calculation only without a measure, with a measure of one value, with before and after on different rows, or with a measure you judge wrong, and the delivery says why.
 - **Measure**: a check of the data of a column; the starting level with its 95% interval where a method exists (mean, share, count; for the median the delivery says that it is not computed); the distribution of a numeric measure; with a confirmed time order, a chart over time (p chart, individuals chart, subgroup chart, c chart); with specification limits, a normality check and the capability (Ppk, with the overall standard deviation), with what the charts say about stability. A measure you judge wrong leaves only the check of the data.
 - **Analyze**: your comparison (groups of a column, a reference value, or before and after), read at 5% because you decided it before seeing the data, with the Tukey pairs for more than a pair of groups; where the problem is concentrated (a possible cause by group, Pareto, line over time); the test of a possible cause, whole or a pair of its groups; two periods; several columns together (see Limits); the diagnostics of a result. The assistant cannot deliver while your comparison can still be done.
 - The tests on possible causes, pairs and periods are read at the end at 5% divided by the number of those tests run (Bonferroni correction); a test chosen after a result on the same column and measure is **exploratory**: a finding to confirm on new data. The box plots and scatter plots of the supported differences are added at the end; for each one the assistant writes a hypothesis on the mechanism.
@@ -647,7 +651,7 @@ Every result of the assessment is under the delivery with its panel and **Add to
 
 - One measure (or a before/after pair) and at most 30 possible causes; a column with more than ten groups is not compared.
 - Not done here: experiments (DOE), priorities with FMEA.
-- Several columns together, with a **provisional criterion that will change**: a multiple regression on the candidate columns the assistant chooses (numeric, or by groups up to ten). The full model when it can be estimated with its residuals and every variance inflation factor, otherwise forward selection: at each step the column with the lowest p-value enters if it is below 5% divided by the number of candidates, and the model is estimated again. The p-value of a column is that of the partial F test of all its terms (the model with and without it, on the same rows), a method of the application, not of the course material. Each column holds, does not hold, or cannot be separated from another; a column left out is not a column without effect, and two columns that count only together can stay out. It is read with its own threshold.
+- Several columns together, with a **provisional criterion that will change**: a multiple regression on the candidate columns the assistant chooses (numeric, or by groups up to ten). The full model when it can be estimated with its residuals and every variance inflation factor, otherwise forward selection: at each step the column with the lowest p-value enters if it is below 5% divided by the number of candidates, and the model is estimated again. The p-value of a column is that of the partial F test of all its terms (the model with and without it, on the same rows), a method of the application, not of the course material. Each column holds, does not hold, or cannot be separated from another; a column left out is not a column without effect, and two columns that count only together can stay out. It is read with its own threshold. A column refused alone (not estimable), no estimable model, and the limit of 10 columns per model are stated with the reason.
 - When a method the application does not have would have been needed, the delivery says so, without replacing it: measurement system study (Gage R&R), run tests on the chart over time, Multi-Vari chart, comparison of two variances, capability on transformed data, charts for rare events, shares among more than a pair of groups, comparisons of defect counts, medians among more than a pair of groups or against a reference, logistic regression.
 
 ### What the model receives

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from math import exp, lgamma, sqrt
+
 import numpy as np
 import pandas as pd
 
@@ -15,6 +17,11 @@ CONTROL_CHART_CONSTANTS = {
     9: {"A2": 0.337, "D3": 0.184, "D4": 1.816, "d2": 2.970},
     10: {"A2": 0.308, "D3": 0.223, "D4": 1.777, "d2": 3.078},
 }
+
+
+def c4(n: int) -> float:
+    """The unbiasing constant of the sample standard deviation for n values (n >= 2): E[s] = c4(n) * sigma."""
+    return sqrt(2.0 / (n - 1)) * exp(lgamma(n / 2) - lgamma((n - 1) / 2))
 
 
 def _clean_numeric(series: pd.Series) -> pd.Series:
@@ -107,8 +114,8 @@ def calculate_xbar_r_chart(data: pd.DataFrame, value_col: str, subgroup_col: str
     if summary.empty or len(summary) < 2:
         raise ValueError("At least 2 subgroups are required.")
     subgroup_sizes = summary["n"].unique()
-    if len(subgroup_sizes) != 1:
-        raise ValueError("The Xbar-R chart in this version requires subgroups of constant size.")
+    if len(subgroup_sizes) != 1 or int(subgroup_sizes[0]) > 10:
+        return _xbar_s(summary.assign(s=grouped.std(ddof=1).to_numpy()), subgroup_col)
     n = int(subgroup_sizes[0])
     if n not in CONTROL_CHART_CONSTANTS:
         raise ValueError("Subgroup size not supported. Use subgroups of 2 to 10 observations.")
@@ -136,6 +143,50 @@ def calculate_xbar_r_chart(data: pd.DataFrame, value_col: str, subgroup_col: str
         "r_limits": {"center": float(rbar), "ucl": float(r_ucl), "lcl": float(r_lcl)},
         "violations_xbar": x_viol,
         "violations_r": r_viol,
+    }
+
+
+def _xbar_s(summary: pd.DataFrame, subgroup_col: str) -> dict:
+    """The chart of the subgroup means for subgroups of different sizes, or larger than 10: X-bar and S charts with
+    the limits of each subgroup computed with its own size (Montgomery, Introduction to Statistical Quality Control,
+    6.3.2). Sigma is the pooled standard deviation within the subgroups, made unbiased with c4 of its degrees of
+    freedom plus one; the X-bar limits are the grand mean (weighted by size) +- 3 sigma / sqrt(n_i), the S chart has
+    centre c4(n_i) sigma and limits sigma (c4(n_i) +- 3 sqrt(1 - c4(n_i)^2)), the lower one not below 0."""
+    if int(summary["n"].min()) < 2:
+        raise ValueError("Every subgroup needs at least 2 values for the chart of the subgroup means.")
+    n = summary["n"].to_numpy(dtype=float)
+    freedom = float((n - 1).sum())
+    pooled = sqrt(float(((n - 1) * summary["s"].to_numpy(dtype=float) ** 2).sum()) / freedom)
+    sigma = pooled / c4(int(round(freedom)) + 1)
+    grand = float((summary["xbar"] * n).sum() / n.sum())
+    factor = np.array([c4(int(size)) for size in n])
+    half = 3 * sigma / np.sqrt(n)
+    summary = summary.assign(x_lcl=grand - half, x_ucl=grand + half, s_center=factor * sigma,
+                             s_lcl=np.maximum(0.0, sigma * (factor - 3 * np.sqrt(1 - factor ** 2))),
+                             s_ucl=sigma * (factor + 3 * np.sqrt(1 - factor ** 2)))
+
+    def beyond(column: str, low: str, high: str) -> pd.DataFrame:
+        out = summary[(summary[column] > summary[high]) | (summary[column] < summary[low])]
+        return pd.DataFrame([{"index": index, "value": float(row[column]), "rule": "Point beyond control limits",
+                              "lcl": float(row[low]), "ucl": float(row[high])} for index, row in out.iterrows()])
+
+    x_viol = pd.concat([beyond("xbar", "x_lcl", "x_ucl"), detect_runs_same_side(summary["xbar"], grand, 8)],
+                       ignore_index=True)
+    typical = int(summary["n"].mode().iloc[0])
+    at_typical = summary[summary["n"] == typical].iloc[0]
+    return {
+        "chart_type": "Xbar-S",
+        "summary": summary,
+        "subgroup_col": subgroup_col,
+        "n": None,
+        "sizes": {int(size): int(count) for size, count in summary["n"].value_counts().sort_index().items()},
+        "typical_size": typical,
+        "sigma": float(sigma),
+        "xbar_limits": {"center": grand, "ucl": float(at_typical["x_ucl"]), "lcl": float(at_typical["x_lcl"])},
+        "s_limits": {"center": float(at_typical["s_center"]), "ucl": float(at_typical["s_ucl"]),
+                     "lcl": float(at_typical["s_lcl"])},
+        "violations_xbar": x_viol,
+        "violations_s": beyond("s", "s_lcl", "s_ucl"),
     }
 
 
@@ -206,6 +257,8 @@ def interpret_control_chart(result: dict) -> str:
         n_viol = len(result["violations_individual"]) + len(result["violations_mr"])
     elif chart == "Xbar-R":
         n_viol = len(result["violations_xbar"]) + len(result["violations_r"])
+    elif chart == "Xbar-S":
+        n_viol = len(result["violations_xbar"]) + len(result["violations_s"])
     else:
         n_viol = len(result.get("violations", []))
     if n_viol == 0:

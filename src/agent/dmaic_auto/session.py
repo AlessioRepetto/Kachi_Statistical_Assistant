@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 
 import pandas as pd
 
+from src.agent.app_texts import localized
 from src.agent.capability_registry import get_capability
 from src.agent.dataset_actions import prepare_dataset_with_report
 from src.agent.dmaic_auto import conductor
@@ -18,7 +20,10 @@ from src.agent.dmaic_auto import delivery as D
 from src.agent.dmaic_auto import interview as I
 from src.agent.dmaic_auto import texts as T
 from src.agent.dmaic_auto.run import PARTIAL_ENDINGS
-from src.agent.dmaic_auto.screen import KEPT, KEY, PAIRS, carry_over, check, conversation, draft_sheet, say, translate_fixed
+from src.agent.dmaic_auto.screen import (KEPT, KEY, PAIRS, ROW_ORDER, carry_over, check, conversation, draft_sheet,
+                                         figure, say, translate_fixed)
+from src.agent.dmaic_auto.sheet import Column
+from src.agent.counted_label import levels
 from src.agent.dmaic_auto.worklist import PERIOD_PARTS, _day_column, define_missing, stop_reason
 from src.agent.session_support import sync_dataset
 from src.agent.validation import dataset_fingerprint
@@ -89,12 +94,22 @@ def check_data(state) -> None:
         _close(state, T.PAGE["data_changed"])
 
 
+def top_choices(sheet) -> dict:
+    """PIANO_COLLOQUIO_CONFERME §2: the requirement, the time order and the desired value of the top of the box,
+    prefilled with the interview's proposal; the box is their one source until the confirmation."""
+    low, high = sheet.specs or (None, None)
+    return {"order_col": ROW_ORDER if sheet.row_order else sheet.order_col, "desired": sheet.desired,
+            "write_reference": figure(sheet.reference_value), "write_spec_lower": figure(low),
+            "write_spec_upper": figure(high)}
+
+
 def draft_of(sheet) -> dict:
     """The roles screen before the person's changes: the table's roles and the box's closed choices."""
     choices = {name: getattr(sheet, name) for name in T.CHOICE if name not in ("no_defect", *PAIRS)}
     return {"roles": dict(sheet.columns), "choices": {**choices, "no_defect": sheet.no_defect and sheet.no_defect[1],
                                                       "project_question": sheet.project_question or sheet.messages[0],
-                                                      **dict.fromkeys(PAIRS), **dict.fromkeys(KEPT, "keep")}}
+                                                      **dict.fromkeys(PAIRS), **dict.fromkeys(KEPT, "keep"),
+                                                      **top_choices(sheet)}}
 
 
 def message(state, text: str, model) -> None:
@@ -131,6 +146,8 @@ def resume_draft(project) -> None:
     if project["phase"] == "roles":
         choices = project["draft"]["choices"]
         choices.setdefault("project_question", project["sheet"].project_question or project["first"])
+        for name, value in top_choices(project["sheet"]).items():  # a draft made before the top of the box
+            choices.setdefault(name, value)
 
 
 def submit(state, drawn: str, answers: list[str], note: str, model) -> None:
@@ -178,6 +195,45 @@ def _period_columns(state, sheet, data, missing, lines):
     return data
 
 
+def _new_name(data, name: str) -> str:
+    """A column name the table does not hold yet: the name itself, or with a number after it."""
+    return next(f"{name}_{k}" if k else name for k in range(len(data.columns) + 1)
+                if (f"{name}_{k}" if k else name) not in data.columns)
+
+
+def confirmed_columns(state, sheet, data, lines):
+    """The columns Python adds to the person's table at the confirmation (PIANO_COLLOQUIO_CONFERME §§1, 3, decisions 1
+    and 2), with their line in the chat:
+    - a measure by categories with more than two values and a desired value: a 0/1 column, 1 where the value is not
+      the desired one; it becomes the measure (value that counts 1, fewer is better), the person's column a part of it;
+    - confirmed parallel processes: a column of the measure for each value of their column, empty elsewhere, on which
+      the charts over time are made. Returns the data, the sheet and {value of the process column: column}."""
+    measure = sheet.measure_col
+    if sheet.desired is not None and sheet.measure_type != "yes_no" and measure:
+        values = levels(data[measure], len(data))
+        if len(values) > 2:
+            name = _new_name(data, f"{measure}_not_desired")
+            flag = (data[measure] != sheet.desired).astype(int).where(data[measure].notna())
+            data = data.assign(**{name: flag})
+            event = next(v for v in levels(data[name], 3) if v == 1)
+            columns = {**sheet.columns, measure: Column("part_of_measure"), name: Column("measure")}
+            sheet = replace(sheet, measure_col=name, measure_type="yes_no", event=event, direction="lower",
+                            magnitude="share", desired_of=measure, columns=columns)
+            lines.append(say(state, T.PAGE["desired_flag"], col=name, source=measure, v=sheet.desired))
+    streams = {}
+    if sheet.stream_col and sheet.measure_col:
+        measure, stream = sheet.measure_col, sheet.stream_col
+        for value in sorted(data[stream].dropna().unique(), key=str):
+            plain = value.item() if hasattr(value, "item") else value
+            name = _new_name(data, f"{measure}_{plain}")
+            data = data.assign(**{name: data[measure].where(data[stream] == value)})
+            streams[plain] = name
+        if streams:
+            lines.append(say(state, T.PAGE["stream"], cols=", ".join(f"`{n}`" for n in streams.values()),
+                             source=measure, stream=stream))
+    return data, sheet, streams
+
+
 def _start_stopped(state, sheet, data, lines):
     project = state[KEY]
     work = CH.start(sheet, data, project["name"])
@@ -200,14 +256,17 @@ def confirm(state, drawn: str, model=None, ports=None) -> None:
     if drawn != token(state) or phase(state) != "roles" or pending_clarifications(state[KEY]) or check(state)[1]:
         return
     project, data = state[KEY], state["data"]
-    lines = []
+    lines, streams = [], {}
     try:
         sheet = draft_sheet(state)
         missing = define_missing(sheet, data)
         stopping = missing or stop_reason(sheet, data)
         data = _period_columns(state, sheet, data, missing, lines)
+        periods = tuple(column for column in data.columns if column not in state["data"].columns)
         if stopping:
             data = _start_stopped(state, sheet, data, lines)
+        else:
+            data, sheet, streams = confirmed_columns(state, sheet, data, lines)
     except ValueError as error:
         project["notes"] = [say(state, T.PAGE["outside"])]
         project.setdefault("log", []).append(f"confirmation refused: {error}")
@@ -220,10 +279,10 @@ def confirm(state, drawn: str, model=None, ports=None) -> None:
     state["agent_artifacts"].kept = set()
     state["agent_messages"] += [{"role": "assistant", "content": line} for line in lines]
     if not stopping:
-        periods = tuple(column for column in data.columns if column not in project["columns"])
-        chain = project["chain"] = conductor.start(project, data, revision=revision, period_columns=periods)
+        chain = project["chain"] = conductor.start(project, data, revision=revision, period_columns=periods,
+                                                   streams=streams)
         opening = " ".join([chain.person["question"], *chain.person["said"]])
-        conductor.chat(chain, state, opening, model, ports, say(state, T.PAGE["assessment_message"]))
+        conductor.chat(chain, state, opening, model, ports, say(state, T.PAGE["assessment_message"]), opening=True)
 
 
 def progress(state) -> str | None:
@@ -271,23 +330,13 @@ def restamp(state, work, before: str, after: str) -> None:
         c.keys = [keys.get(k) or k for k in c.keys]
 
 
-def _specification_text(state, chain) -> str:
-    if not (specification := (chain.measure_baseline or {}).get("specification")):
-        return ""
-    measure = chain.confirmed.measure
-    status = specification["status"]
-    if status == "at_least_one":
-        key = "spec_min" if specification["side"] == "lower" else "spec_max"
-        return say(state, T.PAGE[key], measure=measure, extreme=specification["extreme"], limit=specification["limit"],
-                   minimum_count=1)
-    if status == "unmeasured":
-        return say(state, T.PAGE["spec_unmeasured"], measure=measure)
-    parts = [say(state, T.PAGE["spec_observed"], measure=measure, outside=specification["outside"],
-                 n=specification["n"], excluded=specification["excluded"])]
-    for key, limit in zip(("below", "above"), chain.confirmed.limits):
-        if limit is not None:
-            parts.append(say(state, T.PAGE[f"spec_{key}"], count=specification[key], limit=limit))
-    return " ".join(parts)
+def _translated(state, model, text: str, own=()) -> str:
+    """A text the application composed at the end, in the person's language (one protected call for the paragraphs not
+    yet translated in the session; a paragraph whose numbers or column names would change stays in English). `own`:
+    the parts already in the person's language, kept as they are."""
+    session, data = conversation(state), state.get("data")
+    columns = [str(c) for c in data.columns] if data is not None else []
+    return localized(model, session.app_texts, session.known_language, text, list(own), columns, [], protect=True)
 
 
 def step(state, model, ports=None) -> None:
@@ -304,12 +353,37 @@ def step(state, model, ports=None) -> None:
         finished = conductor.step(chain, state, model, ports, say(state, T.PAGE["assessment_message"]))
         if not finished and not project["stop"]:
             return
-    parts = list(chain.summaries)
+    if project["stop"] and chain.moves > 0 and not chain.ended():
+        chain.end()  # the phase stopped: what its criteria reached
+    parts = []
+    if chain.sections:  # the conductor's texts for the person as written; the application's lines translated
+        parts.append(_translated(state, model, "\n\n".join(s["text"] for s in chain.sections),
+                                 [s["text"] for s in chain.sections if s["by"] == "conductor"]))
     chain.finish_measure(state)
-    if specification := _specification_text(state, chain):
-        parts.append(specification)
+    if facts := conductor.facts_text(chain):  # PIANO_COLLOQUIO_CONFERME §3: the counts Python computed at the confirmation
+        parts.append(_translated(state, model, facts))
+    # PIANO_ACCORTEZZE.md, step D: the comparisons with the limits and the reliability of the measure, from the register
+    # and the confirmed Define, written by Python; the synthesis does not repeat them
+    if limits := conductor.limits_text(chain):
+        parts.append(_translated(state, model, limits))
+    parts.append(_translated(state, model, conductor.reliability_text(chain)))
+    begun = chain.phase == "Analyze" and chain.moves > 0
+    if project["stop"] and begun and chain.selection is None:
+        chain.selection = {"status": "not_run", "ref": None, "reason": T.SELECTION["stopped"]}
+    if begun and (selection := conductor.selection_text(chain)):  # a stop before Analyze: only the phases done
+        parts.append(_translated(state, model, selection))
+    if begun and (where := conductor.where_text(chain)):  # decision 5: in the order of the share each adds
+        parts.append(_translated(state, model, where))
+    if hypothesis := conductor.hypothesis_text(chain):
+        parts.append(_translated(state, model, hypothesis))
+    for kept in (item for item in chain.flagged_texts if item.get("shown", True)):  # decision 6: the sentence of
+        # the synthesis the check still found in contrast the second time, with the result it contradicts, as a limit
+        parts.append(_translated(state, model, T.FLAGGED) + f" «{kept['sentence']}» "
+                     + _translated(state, model, T.FLAGGED_LINE.format(line=kept["line"])))
     if project["stop"]:
         parts.append(say(state, T.PAGE["assessment_stopped"]))
+    if chain.failed:  # two answers of the conductor in a row without a usable move: an error of the application
+        parts.append(say(state, T.PAGE["assessment_error"]))
     text = "\n\n".join(parts) or say(state, T.PAGE["no_summary"])
     state["agent_messages"].append({"role": "assistant", "content": text, "summary_text": text,
                                     "artifact_ids": list(chain.artifact_ids)})

@@ -79,7 +79,9 @@ def imr_chart_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentToolRe
 
 def xbar_r_chart_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentToolResult:
     """
-    Build an Xbar-R control chart for rational subgroups of constant size.
+    Build the chart of the subgroup means: Xbar-R for rational subgroups of the same size from 2 to 10; Xbar-S
+    (limits of each subgroup computed with its own size) when the sizes differ, for example after missing values, or
+    are larger than 10.
 
     Use this tool only when the user states that the observations form rational subgroups
     (`rational_subgroups_confirmed`) identified by `subgroup_col`, and declares the order of the
@@ -100,13 +102,17 @@ def xbar_r_chart_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentToo
     signal rule is added and the signals and limits are unchanged.
     """
     result = calculate_xbar_r_chart(data, arguments["value_col"], arguments["subgroup_col"], _order_column(arguments))
+    if result["chart_type"] == "Xbar-S":
+        return _xbar_s_result(result, arguments)
     limits_x, limits_r = result["xbar_limits"], result["r_limits"]
     violations_x, violations_r = result["violations_xbar"], result["violations_r"]
     metrics = {"n_subgroups": int(len(result["summary"])), "subgroup_size": int(result["n"]),
                "xbar_center": limits_x["center"], "xbar_ucl": limits_x["ucl"], "xbar_lcl": limits_x["lcl"],
                "r_center": limits_r["center"], "r_ucl": limits_r["ucl"], "r_lcl": limits_r["lcl"],
                "violations_xbar_count": int(len(violations_x)), "violations_r_count": int(len(violations_r)),
-               "violations_total": int(len(violations_x) + len(violations_r)), "order_basis": order_basis(arguments)}
+               "violations_total": int(len(violations_x) + len(violations_r)), "order_basis": order_basis(arguments),
+               "chart_type": "Xbar-R", "subgroup_sizes": f"{int(result['n'])}", "s_center": None, "s_ucl": None,
+               "s_lcl": None}
     pattern = control_chart_reading(result["summary"]["xbar"], limits_x["center"],
                                     (limits_x["ucl"] - limits_x["center"]) / 3, "xbar_r_chart")
     metrics = {**metrics, **pattern["metrics"]}
@@ -118,8 +124,48 @@ def xbar_r_chart_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentToo
         tables_as_records={"summary": frame_records(result["summary"]),
                            "limits": json_safe([{"chart": "Xbar", **limits_x}, {"chart": "R", **limits_r}]),
                            "violations_xbar": frame_records(violations_x), "violations_r": frame_records(violations_r),
-                           **pattern["tables"]},
-        null_reasons=nulls(metrics, CHART_NULLS),
+                           "violations_s": [], **pattern["tables"]},
+        null_reasons=nulls(metrics, {**CHART_NULLS, **R_CHART_NULLS}),
+        deterministic_interpretation=with_reading(interpret_control_chart(result) + note, pattern["sentences"]),
+        artifacts={"result": result, "value_col": arguments["value_col"], "subgroup_col": arguments["subgroup_col"]},
+    )
+
+
+R_CHART_NULLS = {name: "Subgroups of the same size from 2 to 10: the chart of the ranges (R) is used, not of the "
+                       "standard deviations (S)." for name in ("s_center", "s_ucl", "s_lcl")}
+S_CHART_NULLS = {**{name: "Subgroups of different sizes or larger than 10: the chart of the standard deviations (S) is "
+                          "used, not of the ranges (R)." for name in ("r_center", "r_ucl", "r_lcl")},
+                 "subgroup_size": "The subgroups do not all have the same size: see subgroup_sizes."}
+
+
+def _xbar_s_result(result: dict, arguments: dict[str, Any]) -> AgentToolResult:
+    """Xbar-S: the limits change with the size of each subgroup; the metrics give them at the most common size."""
+    summary, limits_x, limits_s = result["summary"], result["xbar_limits"], result["s_limits"]
+    violations_x, violations_s = result["violations_xbar"], result["violations_s"]
+    sizes = ", ".join(f"{count} of {size}" for size, count in result["sizes"].items())
+    metrics = {"n_subgroups": int(len(summary)), "subgroup_size": None, "subgroup_sizes": sizes,
+               "chart_type": "Xbar-S", "xbar_center": limits_x["center"], "xbar_ucl": limits_x["ucl"],
+               "xbar_lcl": limits_x["lcl"], "r_center": None, "r_ucl": None, "r_lcl": None,
+               "s_center": limits_s["center"], "s_ucl": limits_s["ucl"], "s_lcl": limits_s["lcl"],
+               "violations_xbar_count": int(len(violations_x)), "violations_r_count": int(len(violations_s)),
+               "violations_total": int(len(violations_x) + len(violations_s)), "order_basis": order_basis(arguments)}
+    sigma = result["sigma"] / np.sqrt(summary["n"].to_numpy(dtype=float))
+    pattern = control_chart_reading(summary["xbar"], limits_x["center"], sigma, "xbar_r_chart")
+    metrics = {**metrics, **pattern["metrics"]}
+    note = (f" Subgroups of different sizes ({sizes}): the X-bar and S chart is used, with the limits of each "
+            f"subgroup computed with its own size; the limits in the metrics are those of the subgroups of "
+            f"{result['typical_size']}. violations_r_count counts the points of the S chart. "
+            + SIGNAL_NOTE.format(rules="Xbar chart: points outside the limits of their subgroup and 8 consecutive "
+                                       "points on the same side; S chart: points outside the limits of their subgroup",
+                                 basis=order_basis(arguments)))
+    return AgentToolResult(
+        capability_id="xbar_r_chart",
+        key_metrics=json_safe(metrics),
+        tables_as_records={"summary": frame_records(summary),
+                           "limits": json_safe([{"chart": "Xbar", **limits_x}, {"chart": "S", **limits_s}]),
+                           "violations_xbar": frame_records(violations_x), "violations_r": [],
+                           "violations_s": frame_records(violations_s), **pattern["tables"]},
+        null_reasons=nulls(metrics, {**CHART_NULLS, **S_CHART_NULLS}),
         deterministic_interpretation=with_reading(interpret_control_chart(result) + note, pattern["sentences"]),
         artifacts={"result": result, "value_col": arguments["value_col"], "subgroup_col": arguments["subgroup_col"]},
     )

@@ -47,6 +47,7 @@ OPERATION_CAPABILITY: dict[str, str | None] = {
     "assess_numeric_association": "correlation_matrix",
     "fit_simple_regression": "simple_linear_regression",
     "fit_multiple_regression": "multiple_linear_regression",
+    "select_regression_columns": "multiple_regression_selection",
     "rank_category_contributions": "pareto_analysis",
     "assess_process_stability": None,
     "imr_chart": "imr_chart",

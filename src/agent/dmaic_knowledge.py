@@ -284,7 +284,7 @@ SECTION_NOT_AVAILABLE: dict[str, tuple[str, ...]] = {
     'control_03': (),
     'control_04': (),
     'control_05': (),
-    'control_06': ('Xbar-S chart', 'I-MR-R chart',),
+    'control_06': ('I-MR-R chart',),
     'control_07': ('Nelson tests other than the rules implemented here',),
     'control_08': (),
     'control_09': ('u chart', 'np chart',),
@@ -312,8 +312,9 @@ _NOTES = (
     ("The two-sample t-test here uses Welch by default; the pooled version runs only when equal variances are "
      "requested explicitly. The Levene check between the two groups is only a diagnostic.",
      ("inference_05", "inference_10", "inference_11")),
-    ("The Xbar-R chart here needs subgroups of constant size from 2 to 10, confirmed as rational by the user; there is "
-     "no Xbar-S, I-MR-R, u or np chart.", ("control_05", "control_06")),
+    ("The chart of the subgroup means here is Xbar-R for subgroups of the same size from 2 to 10 and Xbar-S, with the "
+     "limits of each subgroup, when the sizes differ or are larger than 10; the subgroups are confirmed as rational "
+     "by the user. There is no I-MR-R, u or np chart.", ("control_05", "control_06")),
     ("The P chart here has control limits computed point by point with the size of each sample and kept between 0 and "
      "1, and only the rule of points beyond the limits; the C chart assumes a constant area of opportunity, which the "
      "user confirms.", ("control_09",)),

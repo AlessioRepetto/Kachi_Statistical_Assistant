@@ -1,22 +1,21 @@
 """Execution, register and reading of the actions of the cycle (08 §4; 06 §2, §4, §5.2; file 17, step B). Every item
 passes alone through `calls_to_plan` and `execute_batch`, the single path with all the shared gates (the work dict of
 `dmaic_flow/admission.py`, copied). Done = status OK and a validated result; not possible = a rule of 06 or a
-refusal of the gates, with its message as the reason. No second attempt. The cycle itself is in `choice.py`."""
+refusal of the gates, with its message as the reason. No second attempt. The cycle itself is in `choice.py`. The models
+of a multiple regression with the selection of the columns go through the gates of the registered regression inside
+the tool `multiple_regression_selection` (`select`); only its final model takes the single path."""
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field, replace
 
 import pandas as pd
-from scipy import stats
 
-from src.agent.artifacts import ArtifactStore
 from src.agent.conversation import calculation_key
 from src.agent.conversation_tools import calls_to_plan, execute_batch
 from src.agent.dmaic_auto.sheet import Sheet
 from src.agent.dmaic_auto.worklist import PERIOD_PARTS, Item, WorkList
-from src.agent.evidence import EvidenceStore
 from src.agent.schemas import WorkflowStatus
+from src.agent.tools import selection_tools
 from src.agent.validation import dataset_fingerprint
 
 ALPHA = 0.05  # 06 §5.2: the person's comparison at 5%; the others at 5% divided by the tests run on the causes
@@ -209,122 +208,37 @@ def terms(result: dict | None, column: str) -> list[dict]:
     return [found[t] for t in encoded if t in found]
 
 
-def partial_f(big: Closed, small: Closed | None) -> float | None:
-    """The p-value of the partial F test of the terms a bigger model adds to a smaller one fitted on the same rows,
-    from the tool's own outputs: q = p_big − p_small, df = n − p_big − 1, F = ((R²_big − R²_small) / q) /
-    ((1 − R²_big) / df). Without a smaller model the intercept alone (R² 0, no term). A model refused, other rows, or
-    nothing to test: None."""
-    if not big.done or (small is not None and not small.done):
-        return None
-    m = metrics(big.result)
-    s = metrics(small.result) if small is not None else {"n": m.get("n"), "n_predictors_after_encoding": 0,
-                                                          "r_squared": 0.0}
-    n, p_big, r2 = m.get("n"), m.get("n_predictors_after_encoding"), m.get("r_squared")
-    if None in (n, p_big, r2, s.get("r_squared")) or s.get("n") != n:
-        return None
-    q, df = p_big - s["n_predictors_after_encoding"], n - p_big - 1
-    if q < 1 or df < 1 or r2 >= 1:
-        return None
-    return float(stats.f.sf(max(((r2 - s["r_squared"]) / q) / ((1 - r2) / df), 0.0), q, df))
-
-
-def estimable(closed: Closed) -> bool:
-    """File 17 §4, decision 4 (b): the tool estimates the full model with its residuals read and every VIF computed."""
-    m, vif = metrics(closed.result), rows(closed.result, "vif")
-    return (closed.done and m.get("residual_bend") is not None and m.get("residual_fan") is not None and bool(vif)
-            and all(r["vif"] is not None and math.isfinite(r["vif"]) for r in vif))
-
-
 def select(item: Item, data: pd.DataFrame, name: str, evidence, artifacts) -> Closed:
     """Correction 8 of file 15, «distinguish competing explanations»: the candidate columns chosen by the model, then
-    the formal method of file 17 §4. Every model goes through the shared gates (`_call`); the intermediate models
-    stay out of the session's results, the final model goes in.
+    the formal method of file 17 §4, which since phase 2 of the plan «registro e metodo» (8 December 2026) lives in the
+    registered tool `multiple_regression_selection` (`selection_tools.select`): the same method, the same models, the
+    same partial F test; every model goes through the gates of the registered multiple regression without being
+    recorded, and only the final model goes through the shared path (`_call`) into the session's results.
 
-    PROVISIONAL CRITERION (user decision of 2 December 2026, file 17 §4): it will be changed later. The full model when
-    the tool estimates it with its residuals read and every VIF computed (`estimable`); otherwise forward selection:
-    at each step the candidate with the lowest p-value in the model with the columns already in enters, if it is below
-    5% divided by the number of candidate columns; every coefficient is estimated again and the residuals are read
-    again; it stops when no column passes. Reading of each column in the final model, at the same threshold: holds,
-    does not hold, or not separable from another (it holds alone and not together with it).
-
-    The p-value of a column is the p-value of the partial F test of all its terms (`partial_f`): the model with the
-    column against the same model without it, both fitted on the same rows (those complete for the measure and the
-    columns of the bigger model); the smaller model goes through the shared gates on that row subset of the table.
-    Exception to "no new calculation in the package" decided by the user on 2 December 2026, limited to this test; for
-    a column with one term it gives the same p-value as the t test of its coefficient (F = t²); method of the
-    application, not of the course material (03b §8.1 declares no protocol for nominal columns)."""
+    CRITERION (user decision of 10 December 2026, in `selection_tools`; it replaced the full-model criterion of 2
+    December 2026): forward selection at 5% divided by the number of candidate columns, every VIF of the model below 5;
+    reading of each column:
+    holds, does not hold, not separable from another, not estimable (the regression refused it alone, with its reason).
+    For a column with one term the partial F test gives the same p-value as the t test of its coefficient (F = t²).
+    Not possible, with the reasons, when no model can be estimated (no longer «done» with zero columns); the limit of
+    columns of the regression, when it stops the method, is part of the selection."""
     y, names = item.args["y_col"], list(item.args["x_cols"])
-    threshold = ALPHA / len(names)
+    sel = selection_tools.select(data, y, names, ALPHA)
+    if sel.refused:
+        return Closed(item, False, reason=sel.refused)
     originals = (item.column or "").split(",")
     sources = dict(zip(names, originals)) if len(originals) == len(names) else {c: c for c in names}
-    fits: dict = {}
-
-    def complete(columns: list[str]) -> pd.Series:
-        return data[[y, *columns]].notna().all(axis=1)
-
-    def fit(columns: list[str], on: pd.Series | None = None, stores=None) -> Closed:
-        used = data if on is None or bool(on.all()) else data.loc[on]
-        key = (tuple(columns), None if used is data else on.to_numpy().tobytes())
-        if stores is None and key in fits:
-            return fits[key]
-        model = Item("analyze", "fit", ",".join(columns), item.tool, {"y_col": y, "x_cols": list(columns),
-                                                                      "alpha": ALPHA})
-        closed = _call(model, used, name, *(stores or (EvidenceStore(), ArtifactStore())))
-        if stores is None:
-            fits[key] = closed
-        return closed
-
-    def p_value(c: str, others: list[str], big: Closed | None = None) -> float | None:
-        """Column c given the others: the model with c against the others alone, on the rows of the bigger model."""
-        big = fit(others + [c]) if big is None else big
-        return partial_f(big, fit(others, complete(others + [c])) if others else None)
-
-    def residuals(closed: Closed) -> dict:
-        m = metrics(closed.result)
-        return {"residual_bend": m.get("residual_bend"), "residual_fan": m.get("residual_fan"),
-                "beyond_2_sd": m.get("n_std_residual_above_2"), "beyond_3_sd": m.get("n_std_residual_above_3")}
-
-    alone = {c: fit([c]) for c in names}
-    p_alone = {c: p_value(c, [], alone[c]) for c in names}
-    full = fit(names)
-    steps: list[dict] = []
-    if estimable(full):
-        method, final_columns = "full", names
-    else:
-        method, final_columns = "forward", []
-        while True:
-            trials = {c: alone[c] if not final_columns else fit(final_columns + [c])
-                      for c in names if c not in final_columns}
-            p = {c: v for c, t in trials.items() if (v := p_value(c, final_columns, t)) is not None}
-            best = min(p, key=lambda c: (p[c], names.index(c)), default=None)
-            if best is None or p[best] >= threshold:
-                break
-            final_columns = final_columns + [best]
-            steps.append({"column": best, "p_value": p[best], "columns": list(final_columns), **residuals(trials[best])})
-    final = fit(final_columns, stores=(evidence, artifacts)) if final_columns else None
-    in_model = {c: p_value(c, [z for z in final_columns if z != c], final) for c in final_columns}
-    holds = [c for c in final_columns if (v := in_model[c]) is not None and v < threshold]
-    passing = [c for c in names if (v := p_alone[c]) is not None and v < threshold]
-    reading = {}
-    for c in names:
-        if c in holds:
-            reading[c] = {"reading": "holds"}
-        elif c in passing:
-            others = [z for z in passing if z != c] or [z for z in final_columns if z != c]
-            partners = [z for z in holds if z != c] or others  # the columns that hold, else the others
-            apart = [z for z in partners if (v := p_value(c, [z])) is None or v >= threshold]
-            reading[c] = {"reading": "not_separable", "from": apart or partners}
-        else:
-            reading[c] = {"reading": "does_not_hold"}
-        reading[c] |= {"p_value_alone": p_alone[c], "p_value_in_model": in_model.get(c)}
-    selection = {"method": method, "test": "partial F", "threshold": threshold, "candidates": names,
-                 "columns": final_columns, "full_model_refused": None if full.done else full.reason,
-                 "full_model_estimable": method == "full", "steps": steps, "reading": reading,
-                 "terms": {c: metrics(alone[c].result).get("n_predictors_after_encoding") if alone[c].done else None
-                           for c in names}, "sources": sources,
-                 **(residuals(final) if final is not None else {})}
-    if final is None:
+    selection = {"method": sel.method, "test": "partial F", "threshold": sel.threshold, "candidates": names,
+                 "columns": sel.columns, "steps": sel.steps, "reading": sel.reading,
+                 "terms": {c: sel.alone[c].metrics.get("n_predictors_after_encoding") for c in names},
+                 "sources": sources, "column_limit": sel.limit, "column_limit_reached": sel.limit_reached,
+                 "not_tested": sel.not_tested,
+                 **(selection_tools.residuals(sel.final) if sel.final is not None else {})}
+    if sel.final is None:
         return Closed(item, True, selection=selection)
+    model = Item("analyze", "fit", ",".join(sel.columns), item.tool, {"y_col": y, "x_cols": list(sel.columns),
+                                                                      "alpha": ALPHA})
+    final = _call(model, data, name, evidence, artifacts)
     return replace(final, item=item, selection=selection)
 
 

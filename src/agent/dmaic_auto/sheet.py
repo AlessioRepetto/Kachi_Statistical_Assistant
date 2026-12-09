@@ -111,6 +111,15 @@ class Sheet:
     change: str = ""  # the person's words: a change during the period of the data
     stream_col: str | None = None  # the column whose values are parallel processes (a chart each)
     stream_reason: str = ""  # the model's line of reason for it, only shown in the box
+    # PIANO_COLLOQUIO_CONFERME §1: the time order is one of three choices of the box, a column (`order_col`), «the rows
+    # are already in time order» (`row_order`) or none; the desired value is the requirement of a measure by
+    # categories, from which Python derives the value that counts (the other) and the direction («lower»)
+    row_order: bool = False
+    desired: object = None
+    desired_of: str | None = None  # the person's column, when Python measures «different from the desired value»
+    # the person's words each proposal of the top of the box comes from (measure, requirement, order), when found:
+    # shown in the box only, never required (the confirmation is the person's word)
+    words: dict = field(default_factory=dict, compare=False)
     # the interview as it happened (file 20 §1), None in states before file 20; a record of how the sheet was filled,
     # not part of what it says: two sheets with the same items are equal whatever their interviews
     context: Context | None = field(default=None, compare=False)
@@ -119,9 +128,10 @@ class Sheet:
     lower_is_better = property(lambda self: self.direction == "lower")
 
     def __post_init__(self):
-        """§34: with pairs or a reference the person's comparison is not between the groups of `comparison_col`, a
-        possible cause like the others: no group expected worse, no group to compare it with."""
-        if self.pairs or self.reference_value is not None:
+        """§34, for pairs only: with before and after the person's comparison is between the pairs, so no group of
+        `comparison_col` is expected worse. PIANO_COLLOQUIO_CONFERME §1 removed the half of the rule on a reference
+        value: a target and a comparison between groups live together in the sheet."""
+        if self.pairs:
             object.__setattr__(self, "worse_group", None)
             object.__setattr__(self, "other_group", None)
 

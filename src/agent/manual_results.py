@@ -63,6 +63,9 @@ MANUAL_MAP: dict[tuple[str, str], Callable[[dict], tuple[str, dict] | None]] = {
     ("Regression", "Multiple linear regression"): lambda meta: (
         "multiple_linear_regression", {"y_col": meta.get("y_col"), "x_cols": meta.get("x_cols"),
                                        "alpha": meta.get("alpha")}),
+    ("Regression", "Multiple linear regression with selection of the columns"): lambda meta: (
+        "multiple_regression_selection", {"y_col": meta.get("y_col"), "x_cols": meta.get("x_cols"),
+                                          "group_cols": meta.get("group_cols"), "alpha": meta.get("alpha")}),
     ("Quality Tools", "Pareto analysis"): lambda meta: (
         "pareto_analysis", {"category_col": meta.get("category_col"), "count_col": meta.get("count_col")}),
     ("Control Charts", "I-MR chart"): _imr,

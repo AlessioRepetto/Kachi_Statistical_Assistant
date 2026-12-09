@@ -11,6 +11,7 @@ from src.agent.capabilities.common import (
 )
 from src.agent.checks_models import (
     multiple_regression_checks,
+    multiple_regression_selection_checks,
     one_way_anova_checks,
     simple_regression_checks,
     two_way_anova_checks,
@@ -22,6 +23,14 @@ from src.agent.tools.model_tools import (
     one_way_anova_tool,
     simple_linear_regression_tool,
     two_way_anova_tool,
+)
+from src.agent.tools.selection_tools import (
+    CANDIDATE_COLUMNS,
+    FINAL_METRICS,
+    FINAL_TABLES,
+    NOT_TESTED_COLUMNS,
+    STEP_COLUMNS,
+    multiple_regression_selection_tool,
 )
 from src.agent.validation import correlation_checks
 
@@ -174,9 +183,10 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
                  "level at equal values of the others (e.g. whether one supplier is slower also at equal order size)."),
         dataset_required=True,
         supported_request_examples=("Model yield as a function of pressure, temperature and shift.",),
-        unsupported_request_examples=("Automatically select the best predictors.", "Prove that temperature causes the yield."),
+        unsupported_request_examples=("Prove that temperature causes the yield.",),
         limitations=(
-            "The predictors are an explicit list chosen by the user (at most 10); no automatic selection.",
+            "The predictors are an explicit list chosen by the user (at most 10), all kept in the model; to choose "
+            "among candidate columns those that hold, use multiple_regression_selection.",
             "Non-numeric variables are encoded with dummy drop_first=True: reference and columns are declared (categorical with at most 20 levels, at most 30 encoded columns).",
             "Constant predictors, conflicting names after encoding, perfect collinearity and insufficient observations are blocked.",
             "The VIF is calculated by the existing code on the predictor columns without intercept: it must be read with caution.",
@@ -195,5 +205,57 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
             p_value_columns={"coefficients": ("p_value",)}, nullable_metrics=RESIDUAL_FIGURE_METRICS),
         parameter_checks=multiple_regression_checks,
         executor=multiple_linear_regression_tool,
+    ),
+    Capability(
+        id="multiple_regression_selection",
+        name="Multiple linear regression with selection of the columns",
+        category="statistics",
+        purpose=("Choose, among candidate columns, those that explain a numeric response together (forward selection: "
+                 "partial F test of each column, every VIF of the model below 5): for every candidate whether it "
+                 "holds, does not hold or is not separable from another, with the order of entry and the final "
+                 "model."),
+        dataset_required=True,
+        supported_request_examples=("Which of temperature, pressure, shift and supplier explain the yield together?",
+                                    "Choose the columns that matter for the cycle time among these candidates."),
+        unsupported_request_examples=("Prove that temperature causes the yield.",
+                                      "Logistic regression of a yes/no outcome."),
+        limitations=(
+            "Criterion of the application (user decision of 10 December 2026, not a protocol of the course material): "
+            "always forward selection; a column enters when the p-value of the partial F test of all its terms is "
+            "below alpha divided by the number of candidate columns and every VIF of the model stays below 5 with it; "
+            "among those, the lowest p-value enters; it stops when no column can enter. A column significant but kept "
+            "out by the VIF is not separable from the columns it overlaps with.",
+            "Every model is the registered multiple regression: at most 10 columns per model and the same checks; when "
+            "the limit stops the selection the result says so, and the columns refused at a step are listed with "
+            "the reason.",
+            "Refused, with the reason of every column, when no model can be estimated.",
+            "Each model uses the rows complete for its own columns; a column left out may still have an effect (these "
+            "data do not show that it has none), "
+            "and columns that matter only together can stay out.",
+            "A response with two values is fitted as a linear regression on 0/1 (no logistic regression).",
+            "It does not demonstrate causality; the residuals of the final model must be read.",
+        ),
+        parameters=(ParameterSpec("y_col", "numeric_column", min_valid=5, description="Numeric response variable.",
+                                  question="Which numeric column is the response Y?"),
+                    ParameterSpec("x_cols", "column_list", min_items=2, max_items=30,
+                                  description="Candidate columns (numeric or categorical), different from Y.",
+                                  question="Which columns are the candidates?"),
+                    ParameterSpec("group_cols", "column_list", required=False, nullable=True, min_items=1,
+                                  description="Numeric candidate columns to read by groups (one term per group).",
+                                  question="Which numeric candidate columns should be read by groups?"), ALPHA),
+        dataset_contract=DatasetContract(min_rows=5),
+        result_contract=ResultContract(
+            ("y_col", "x_cols", "group_cols", "alpha", "method", "test", "threshold", "vif_limit", "n_candidates",
+             "selected_columns", "n_selected", "column_limit",
+             "column_limit_reached", "rows_in_table", "rows_left_out", "y_two_values", *FINAL_METRICS),
+            ("candidates",), ("steps", "not_tested", *FINAL_TABLES), ranges={"r_squared": (0, 1)},
+            table_columns={"candidates": CANDIDATE_COLUMNS, "steps": STEP_COLUMNS, "not_tested": NOT_TESTED_COLUMNS,
+                           "coefficients": COEFFICIENT_COLUMNS, "vif": ("variable", "vif"),
+                           **RESIDUAL_FIGURE_COLUMNS},
+            p_value_columns={"candidates": ("p_value_alone", "p_value_in_model"), "steps": ("p_value",),
+                             "coefficients": ("p_value",)}, nullable_p_columns=True,
+            nullable_metrics=("rows_left_out", *FINAL_METRICS)),
+        parameter_checks=multiple_regression_selection_checks,
+        executor=multiple_regression_selection_tool,
     ),
 )

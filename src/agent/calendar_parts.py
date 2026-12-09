@@ -48,6 +48,7 @@ ROLES: dict[str, dict[str, str]] = {
     "xbar_r_chart": {"subgroup_col": CHART_SUBGROUP, "order_col": CHART_ORDER},
     "p_chart": {"order_col": CHART_ORDER},
     "c_chart": {"order_col": CHART_ORDER},
+    "multiple_regression_selection": {"group_cols": GROUP},
 }
 # Column parameters read as measured values (numbers, outcomes, counts): a calendar part there is a number, not a group.
 VALUES: dict[str, tuple[str, ...]] = {
@@ -58,6 +59,7 @@ VALUES: dict[str, tuple[str, ...]] = {
     "one_proportion_test_dataset": ("outcome_col",), "two_proportion_test_dataset": ("outcome_col",),
     "one_way_anova": ("response_col",), "two_way_anova": ("response_col",), "correlation_matrix": ("columns",),
     "simple_linear_regression": ("y_col", "x_col"), "multiple_linear_regression": ("y_col", "x_cols"),
+    "multiple_regression_selection": ("y_col", "x_cols"),
     "pareto_analysis": ("count_col", "label_col"), "imr_chart": ("value_col",), "xbar_r_chart": ("value_col",),
     "p_chart": ("defective_col", "sample_size_col"), "c_chart": ("count_col", "label_col"),
     "normal_capability": ("value_col",),

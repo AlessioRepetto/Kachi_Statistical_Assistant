@@ -624,7 +624,7 @@ def roles_screen() -> None:
             chosen[name] = choices_panel.text_input(label, value=current, placeholder=placeholder, key=key)
         else:
             _, _, label, options, names, current = entry
-            if name in ("event", "worse_group", "other_group"):
+            if name in ("event", "worse_group", "other_group", "desired"):  # options follow the measure
                 key += f"_{options[1:]}"
             chosen[name] = choices_panel.selectbox(label, options, index=options.index(current) if current in options else 0,
                                                    format_func=names.get, key=key)

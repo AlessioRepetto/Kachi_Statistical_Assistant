@@ -50,6 +50,22 @@ def plot_xbar_r_chart(result: dict):
     x_limits = result["xbar_limits"]
     r_limits = result["r_limits"]
 
+    points = list(range(1, len(summary) + 1))
+    if result.get("chart_type") == "Xbar-S":  # the limits of each subgroup, with its own size
+        fig_x = go.Figure()
+        fig_x.add_trace(go.Scatter(x=points, y=summary["xbar"], mode="lines+markers", name="Xbar"))
+        fig_x.add_hline(y=x_limits["center"], line_dash="solid", annotation_text="CL")
+        for column, label in (("x_ucl", "UCL"), ("x_lcl", "LCL")):
+            fig_x.add_trace(go.Scatter(x=points, y=summary[column], mode="lines", line={"dash": "dash", "shape": "hv"},
+                                       name=label))
+        fig_x.update_layout(title="Xbar Chart", xaxis_title="Subgroup", yaxis_title="Subgroup mean")
+        fig_s = go.Figure()
+        fig_s.add_trace(go.Scatter(x=points, y=summary["s"], mode="lines+markers", name="S"))
+        for column, label in (("s_center", "CL"), ("s_ucl", "UCL"), ("s_lcl", "LCL")):
+            fig_s.add_trace(go.Scatter(x=points, y=summary[column], mode="lines", line={"shape": "hv"}, name=label))
+        fig_s.update_layout(title="S Chart", xaxis_title="Subgroup", yaxis_title="Standard deviation")
+        return fig_x, fig_s
+
     fig_x = go.Figure()
     fig_x.add_trace(go.Scatter(x=list(range(1, len(summary) + 1)), y=summary["xbar"], mode="lines+markers", name="Xbar"))
     _add_limit_lines(fig_x, x_limits["center"], x_limits["ucl"], x_limits["lcl"])

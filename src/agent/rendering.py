@@ -106,6 +106,7 @@ RENDERERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "two_way_anova": _two_way,
     "simple_linear_regression": _regression,
     "multiple_linear_regression": _regression,
+    "multiple_regression_selection": lambda n: _regression(n) if n.get("result") else {},
     "pareto_analysis": lambda n: {"pareto_chart": quality_plots.plot_pareto_chart(n["table"])},
     "imr_chart": _imr,
     "xbar_r_chart": _xbar,

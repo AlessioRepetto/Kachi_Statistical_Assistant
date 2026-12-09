@@ -6,6 +6,8 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 
+import pandas as pd
+
 from src.agent.app_texts import localized, translate_all
 from src.agent.conversation import ConversationSession
 from src.agent.counted_label import levels
@@ -23,8 +25,46 @@ WRITE = {f"write_{name}": name for name in T.WRITE}  # the box's text fields, pe
 WRITES = {"vague_effect": "effect", "missing_population": "population"}  # the reason of the stop each field changes
 NUMBERS = ("reference", "spec_lower", "spec_upper")  # written as numbers, read by Python (correction 2 of file 15)
 PAIRS = ("pair_before", "pair_after")  # the box's menus of the pairs not read: not fields of the sheet
-MEASURE_FIELDS = ("event", "measure_type", "exposure_constant", "expected_side", "write_target",
-                  *(f"write_{n}" for n in NUMBERS))
+# PIANO_COLLOQUIO_CONFERME §2: another measure resets only what describes the measure itself; the requirement, the
+# order and the parallel processes stay, and one that does not suit the new measure is shown with its reason
+MEASURE_FIELDS = ("event", "measure_type", "exposure_constant")
+ROW_ORDER = "⟨rows⟩"  # the choice «the rows are already in time order» of the order menu (not a column name)
+
+
+def figure(value: float | None) -> str:
+    """A number of the sheet written in a text field of the box: 495, not 495.0."""
+    return "" if value is None else f"{value:g}"
+
+
+def categorical(project, data, column) -> bool:
+    """A measure by categories (two values, or text): its requirement is a desired value, not limits."""
+    if not column:
+        return False
+    series = data[column]
+    return yes_no(project, data, column) or not (pd.api.types.is_numeric_dtype(series)
+                                                 and not pd.api.types.is_bool_dtype(series))
+
+
+def requirement_problems(project, data) -> list[tuple[str, dict]]:
+    """PIANO_COLLOQUIO_CONFERME §2: a requirement that does not suit the measure stays visible with its reason, and
+    «Confirm columns» stays off until the person corrects it or removes it: (key of `texts.PAGE`, slots)."""
+    choices = project["draft"]["choices"]
+    measure, desired = choices["measure_col"], choices.get("desired")
+    if not measure:
+        return []
+    out = []
+    if categorical(project, data, measure):
+        limits = [written(choices, name) for name in ("spec_lower", "spec_upper") if written(choices, name)]
+        if limits:
+            out.append(("limits.type", {"col": measure, "limits": ", ".join(limits)}))
+        values = levels(data[measure], len(data))
+        if desired is not None and desired not in values:
+            out.append(("desired.value", {"col": measure, "v": desired}))
+        elif desired is None and len(values) > 2:
+            out.append(("desired.needed", {"col": measure}))
+    elif desired is not None:
+        out.append(("desired.type", {"col": measure, "v": desired}))
+    return out
 
 
 def conversation(state) -> ConversationSession:
@@ -82,7 +122,7 @@ def form_locations(state) -> dict[str, str]:
     context = project["sheet"].context
     topics = {"measure": "measure_col", "event": "event", "exposure": "exposure_constant",
               "specification_limits": "specs", "reference": "reference", "comparison": "comparison",
-              "order": "role_table", "subgroups": "role_table", "parallel_streams": "stream_col",
+              "order": "order_col", "subgroups": "role_table", "parallel_streams": "stream_col",
               "possible_causes": "role_table", "target": "target"}
     locations = {}
     for index, question in enumerate(project["opening"].questions):
@@ -140,9 +180,9 @@ def edit(state, rows: list[dict]) -> bool:
         if name in fixed and role != fixed[name]:
             notes.append(say(state, T.PAGE["locked"], col=name))
             role = fixed[name]
-        elif role == "measure" and name not in fixed:
-            notes.append(say(state, T.PAGE["measure.fixed"], col=name))
-            role = sheet.columns[name].role if sheet.columns[name].role != "measure" else "not_used"
+        elif role in ("measure", "order") and name not in fixed:  # their one source is the box
+            notes.append(say(state, T.PAGE[f"{role}.fixed"], col=name))
+            role = sheet.columns[name].role if sheet.columns[name].role not in ("measure", "order") else "not_used"
         draft[name] = I.normalized(data, name, role, shown[1], shown[2] or "")
         back = back or (draft[name].role, draft[name].modifiable, draft[name].reading) != shown
     project["notes"] = notes or project.get("notes", [])
@@ -173,14 +213,17 @@ def box_pairs(project) -> tuple[str, str] | None:
 
 
 def _fixed(project) -> dict:
-    """The locked roles: the measure of the box (both columns for pairs) and the comparison column."""
+    """The locked roles: the measure of the box (both columns for pairs), the comparison column, and the time order
+    and the parallel processes of the box (PIANO_COLLOQUIO_CONFERME §1: one source, shown locked in the table)."""
     choices, sheet = project["draft"]["choices"], project["sheet"]
     measure = choices["measure_col"]
     pairs = box_pairs(project) or (sheet.pairs if sheet.pairs and measure == sheet.pairs[0] else None)
     fixed = {name: "measure" for name in ((pairs if pairs and measure == pairs[0] else ())
                                           or ((measure,) if measure else ()))}
-    comparison = choices.get("comparison_col")
-    return {**fixed, **({comparison: "cause"} if comparison else {})}
+    comparison, order, stream = (choices.get(k) for k in ("comparison_col", "order_col", "stream_col"))
+    others = {**({stream: "cause"} if stream else {}), **({order: "order"} if order and order != ROW_ORDER else {})}
+    # the comparison column stays a condition even when chosen as the measure (as before): `check` keeps the box off
+    return {**{k: v for k, v in others.items() if k not in fixed}, **fixed, **({comparison: "cause"} if comparison else {})}
 
 
 def yes_no(project, data, column) -> bool:
@@ -206,7 +249,7 @@ def draft_sheet(state) -> Sheet:
     choices, interview = project["draft"]["choices"], project["sheet"]
     question_shown = (interview.project_question or project["first"]).strip()
     measure = choices["measure_col"]
-    same_measure = measure == interview.measure_col and not project["draft"].get("measure_epoch")
+    same_measure = measure == interview.measure_col
     two = yes_no(project, data, measure)
     kind = "yes_no" if two else "count" if measure and choices["measure_type"] == "count" and is_count(
         data[measure]) else "numeric"
@@ -214,23 +257,27 @@ def draft_sheet(state) -> Sheet:
     removed = {KEPT[k]: "" for k in KEPT if choices.get(k) == "remove"}  # «Remove» empties the person's words
     texts = {WRITE[k]: v for k, v in choices.items() if k in WRITE and v}
     pairs = box_pairs(project) or (interview.pairs if interview.pairs and measure == interview.pairs[0] else None)
+    # PIANO_COLLOQUIO_CONFERME §§1-2: the four items of the top of the box are the person's confirmation, read only
+    # from the box (prefilled with the interview's proposal): no quote is needed and nothing is inherited elsewhere
     reference = number(choices, "reference")
     if reference is not None and two and ("%" in written(choices, "reference") or reference > 1):
         reference /= 100  # a share written as a percentage, as in the interview
-    if not written(choices, "reference") and same_measure:
-        reference = interview.reference_value
-    manual_specs = any(written(choices, name) for name in ("spec_lower", "spec_upper"))
-    inherited_specs = interview.specs if same_measure and not manual_specs else None
-    specs = typed_specs(choices) if manual_specs else inherited_specs
+    specs = typed_specs(choices)
+    values = levels(data[measure], len(data)) if measure else []
+    desired = choices.get("desired")
+    derived = desired is not None and two and desired in values  # the value that counts is the other one
+    order = choices.get("order_col")
     comparison = choices["comparison_col"]
     chosen = {**{k: v for k, v in choices.items() if k in T.CHOICE and k not in PAIRS}, **removed,
               **{k: v for k, v in texts.items() if k not in NUMBERS},
-              "messages": (*interview.messages, *texts.values()),
+              # the numbers of the requirement are typed or prefilled in the box, never words of the person
+              "messages": (*interview.messages, *(v for k, v in texts.items() if k not in NUMBERS)),
               **({"cause_col": None} if "cause_text" in removed else {}),
               "measure_quote": interview.measure_quote if same_measure else "",
               "project_question": (choices.get("project_question") or question_shown).strip(),
-              "target": texts.get("target", interview.target if same_measure else None),
-              "event": choices["event"] if two else None, "measure_type": kind,
+              "target": texts.get("target", interview.target),
+              "event": next(v for v in values if v != desired) if derived else choices["event"] if two else None,
+              "direction": "lower" if derived else choices["direction"], "measure_type": kind,
               "magnitude": "share" if two else "unsaid" if kind == "count" or choices["magnitude"] == "share"
               else choices["magnitude"],
               "exposure_constant": kind == "count" and bool(choices["exposure_constant"]),
@@ -239,9 +286,11 @@ def draft_sheet(state) -> Sheet:
               "expected_side": choices["expected_side"] if reference is not None else None,
               "no_defect": (defect, choices["no_defect"]) if defect and choices["no_defect"] is not None else None,
               "pairs": pairs if pairs and measure == pairs[0] else None,
-              "specs": specs if kind == "numeric" else None,
-              "spec_columns": interview.spec_columns if inherited_specs and kind == "numeric" else (None, None),
-              "stream_col": choices["stream_col"] if kind != "yes_no" else None}
+              "specs": specs,  # kept whatever the measure: `check` keeps «Confirm columns» off when they do not suit it
+              "spec_columns": interview.spec_columns if specs and specs == interview.specs else (None, None),
+              "stream_col": choices["stream_col"],
+              "order_col": None if order == ROW_ORDER else order, "row_order": order == ROW_ORDER,
+              "desired": desired}
     final = I.confirm_roles(replace(interview, **chosen, columns=dict(project["draft"]["roles"])), {})
     context = interview.context or positional(project)
     shown = replace(interview, project_question=question_shown)
@@ -251,7 +300,8 @@ def draft_sheet(state) -> Sheet:
 CORRECTED = ("effect", "population", "project_question", "measure_col", "event", "measure_type", "exposure_constant", "direction",
              "magnitude", "target", "comparison_col", "worse_group", "other_group", "reference_value", "expected_side",
              "specs", "order_col", "stream_col", "reliability", "cause_text", "cause_col", "solution", "long_pairs",
-             "inadequate_part", "change", "no_defect", "pairs")  # the fields of the sheet the box can change
+             "inadequate_part", "change", "no_defect", "pairs", "row_order",
+             "desired")  # the fields of the sheet the box can change
 
 
 def corrections(interview: Sheet, final: Sheet) -> tuple[tuple[str, str, str], ...]:
@@ -319,6 +369,7 @@ def choose(state, values: dict) -> bool:
     choices, roles = project["draft"]["choices"], project["draft"]["roles"]
     old, line = choices["measure_col"], stop_line(state)
     compared, paired = choices.get("comparison_col"), [choices.get(k) for k in PAIRS]
+    ordered, streamed = choices.get("order_col"), choices.get("stream_col")
     values = {k: (v or "").strip() if k in WRITE or k == "project_question" else v for k, v in values.items()
               if k in T.CHOICE or k in KEPT or k in WRITE or k == "project_question"}
     cleared_text = any(k in WRITE and choices.get(k) and not v for k, v in values.items())
@@ -330,6 +381,15 @@ def choose(state, values: dict) -> bool:
         name = choices["comparison_col"]
         if name:
             roles[name] = I.normalized(data, name, "cause", roles[name].modifiable, roles[name].reading or "")
+    if choices.get("order_col") != ordered:  # the order of the box: its column is the only «time order» of the table
+        interview = project["sheet"].columns
+        for name in [n for n, c in roles.items() if c.role == "order"]:
+            back = interview[name].role if name in interview else "not_used"
+            roles[name] = I.Column("not_used") if back in ("order", "measure") else interview[name]
+        if choices["order_col"] not in (None, ROW_ORDER):
+            roles[choices["order_col"]] = I.Column("order")
+    if choices.get("stream_col") != streamed and (name := choices["stream_col"]):  # a condition to examine
+        roles[name] = I.normalized(data, name, "cause", roles[name].modifiable, roles[name].reading or "")
     new = choices["measure_col"]
     if new != old:
         project["draft"]["measure_epoch"] = project["draft"].get("measure_epoch", 0) + 1
@@ -346,13 +406,17 @@ def choose(state, values: dict) -> bool:
         choices["event"] = None
     if not new or not is_count(data[new]):
         choices["measure_type"] = "numeric"
-    return cleared_text or new != old or choices.get("comparison_col") != compared or stop_line(state) != line
+    return (cleared_text or new != old or choices.get("comparison_col") != compared or stop_line(state) != line
+            or choices.get("order_col") != ordered or choices.get("stream_col") != streamed)
 
 
 def carry_over(state, old, proposed):
     """Reapply manual differences to the new proposal, keeping measure-specific choices with their measure."""
     project = state[KEY]
-    changed = {key: value for key, value in old["choices"].items() if value != proposed["choices"].get(key)}
+    def blank(value):  # an empty text field is stored as None by `choose`, proposed as "" by `draft_of`
+        return None if value == "" else value
+    changed = {key: value for key, value in old["choices"].items()
+               if blank(value) != blank(proposed["choices"].get(key))}
     primary = {key: changed.pop(key) for key in ("measure_col", "comparison_col", *PAIRS) if key in changed}
     if primary:
         choose(state, primary)
@@ -367,6 +431,7 @@ def carry_over(state, old, proposed):
     for name, column in old["roles"].items():
         suggested = proposed["roles"].get(name)
         if (column == suggested or name not in roles or column.role == "measure"
+                or (column.role == "order" and fixed.get(name) != "order")  # the order comes from the box only
                 or (suggested and suggested.role == "measure" and column.role == "not_used")):
             continue
         role = fixed.get(name, column.role)
@@ -376,8 +441,8 @@ def carry_over(state, old, proposed):
 def _select(state, name: str, options: list, plain: bool = False, none: str | None = None) -> tuple:
     """`plain` only for the file's columns and values, shown as they are; every coded option shows its label of
     `T.OPTION` in the person's language, and "" its «no value» text (06 §3.1, the box)."""
-    names = {o: say(state, none or T.OPTION[None]) if o == "" else str(o) if plain else say(state, T.OPTION[o])
-             for o in options}
+    names = {o: say(state, none or T.OPTION[None]) if o == "" else say(state, T.PAGE["row_order"]) if o == ROW_ORDER
+             else str(o) if plain else say(state, T.OPTION[o]) for o in options}
     current = state[KEY]["draft"]["choices"].get(name, "keep")  # «none» travels as "" (None breaks the widget)
     label = say(state, T.KEEP[KEPT[name]] if name in KEPT else T.CHOICE[name])
     return "select", name, label, options, names, "" if current is None and (plain or "" in options) else current
@@ -395,17 +460,15 @@ def _text(state, name: str) -> tuple:
 
 def box(state, *, anchors=False) -> list[tuple]:
     """«What I understood»: read-only lines, closed choices and the text fields of the items to write (decisions of 27
-    and 28 November 2026; 06 §3)."""
+    and 28 November 2026; 06 §3). PIANO_COLLOQUIO_CONFERME §2: at the top, in this order and always present, the
+    measure, the requirement, the time order and the parallel processes, each prefilled with the interview's proposal
+    and the person's words it comes from; the person confirms them all with «Confirm columns»."""
     project, data = state[KEY], state["data"]
     s, choices, proposed = project["sheet"], project["draft"]["choices"], project.get("proposed", {})
     measure = choices["measure_col"]
-    reselected = bool(project["draft"].get("measure_epoch"))
-    reconsidered = reselected or project.get("reconsider_measure", False)
-    same_measure = measure == s.measure_col and not reselected
-    manual_reference = bool(written(choices, "reference"))
-    manual_specs = any(written(choices, name) for name in ("spec_lower", "spec_upper"))
     manual_pairs = any(choices.get(name) for name in PAIRS)
-    inherited_reference = s.reference_value if same_measure and not manual_reference else None
+    words = s.words if isinstance(getattr(s, "words", None), dict) else {}
+
     def line(key, **values):
         result = ("line", say(state, T.PAGE[key], **values))
         return (*result, key) if anchors else result
@@ -422,6 +485,10 @@ def box(state, *, anchors=False) -> list[tuple]:
         shown = say(state, T.OPTION[text]) if name in ("direction", "magnitude", "reliability") else text
         return [line("not_read", label=say(state, T.NOT_READ[name]), text=shown)]
 
+    def from_words(item: str) -> list[tuple]:
+        """The person's words a proposal of the top comes from, when the interview found them."""
+        return [line("from_words", text=words[item])] if words.get(item) else []
+
     def statement(name: str, page: str) -> list[tuple]:
         """A statement of the person: kept or removed when read; when not read, the line and a field to write it."""
         if written(choices, name):
@@ -430,23 +497,61 @@ def box(state, *, anchors=False) -> list[tuple]:
             return [line(page, text=getattr(s, name)), *keep(name)]
         return [*unread(name), _text(state, name)] if name in proposed else []
 
-    out = [line("box"), *(_text(state, n) if n in to_write(s) or written(choices, n) else said(n, getattr(s, n))
-                          for n in WRITTEN),
-           *unread("measure_col"), _select(state, "measure_col", ["", *project["columns"]], True)]
-    numeric = bool(measure) and not yes_no(project, data, measure)
-    if measure and not numeric:
-        out += [_select(state, "event", ["", *levels(data[measure], 3)], True, T.PAGE["not_chosen"]),
-                *unread("direction"), _select(state, "direction", ["lower", "higher", "unsaid"]), line("share")]
-    elif numeric:
+    # 1. the measure
+    out = [line("box"), *unread("measure_col"), _select(state, "measure_col", ["", *project["columns"]], True)]
+    out += from_words("measure") if measure and measure == s.measure_col else []
+    by_categories = categorical(project, data, measure)
+    numeric = bool(measure) and not by_categories
+    values = levels(data[measure], len(data)) if measure else []
+    desired = choices.get("desired")
+    derived = desired is not None and len(values) == 2 and desired in values
+    if numeric:
         out.append(_select(state, "measure_type", ["numeric", "count"] if is_count(data[measure]) else ["numeric"]))
         if choices["measure_type"] == "count":
             out.append(_select(state, "exposure_constant", [True, False]))
         out += [*unread("direction"), _select(state, "direction", ["lower", "higher", "toward", "unsaid"])]
         if choices["measure_type"] != "count":
             out += [*unread("magnitude"), _select(state, "magnitude", ["mean", "median", "unsaid", "variability"])]
+    # 2. the requirement: target value and limits for a number, the desired value for categories; each may be missing
+    out.append(line("requirement"))
+    if by_categories or desired is not None:
+        shown = values if desired is None or desired in values else [*values, desired]
+        out += [*unread("desired"), _select(state, "desired", ["", *shown], True, T.PAGE["no_desired"])]
+    if derived:
+        out.append(line("desired.counts", v=next(v for v in values if v != desired), col=measure))
+    elif by_categories and len(values) == 2:
+        out += [_select(state, "event", ["", *levels(data[measure], 3)], True, T.PAGE["not_chosen"]),
+                *unread("direction"), _select(state, "direction", ["lower", "higher", "unsaid"])]
+    if by_categories and len(values) == 2:
+        out.append(line("share"))
+    out += [*unread("reference"), _text(state, "reference")]
+    if number(choices, "reference") is not None:
+        out.append(_select(state, "expected_side", ["", *SIDES], none=T.PAGE["no_value"]))
+    if numeric or any(written(choices, name) for name in ("spec_lower", "spec_upper")):
+        out += [*unread("specs"), _text(state, "spec_lower"), _text(state, "spec_upper")]
+        if s.spec_columns != (None, None) and typed_specs(choices) == s.specs:
+            out.append(line("specs", limits=limits_text(s, lambda text, **v: say(state, text, **v))))
+    out += from_words("requirement")
+    out += [line(key, **slots) for key, slots in requirement_problems(project, data)]
+    # 3. the time order: a column of the file, «the rows are already in time order», or none
+    orderable = [c for c in project["columns"] if I.kind(data[c]) in ("date", "numeric") and c != measure]
+    current = choices.get("order_col")
+    menu = ["", ROW_ORDER, *orderable, *([current] if current not in (None, ROW_ORDER, *orderable) else [])]
+    out += [*unread("order_col"), _select(state, "order_col", menu, True, T.PAGE["no_order"])]
+    if current not in (None, ROW_ORDER) and current in data.columns and (k := I.shared(data[current])):
+        out.append(line("shared", col=current, k=k, n=int(data[current].notna().sum())))
+    out += from_words("order")
+    # 4. the processes running side by side: none means a single process
+    stream = choices["stream_col"]
+    out += [*unread("stream_col"), _select(state, "stream_col", ["", *project["columns"]], True, T.PAGE["all_rows"])]
+    if stream and stream == s.stream_col and s.stream_reason:
+        out.append(line("stream_reason", reason=s.stream_reason))
+    if stream and stream in data.columns and measure:
+        out.append(line("charts", k=data[stream].nunique(), col=stream, y=measure))
+    # the other information, all optional
+    out += [*(_text(state, n) if n in to_write(s) or written(choices, n) else said(n, getattr(s, n)) for n in WRITTEN)]
     pairs = box_pairs(project) or (s.pairs if s.pairs and measure == s.pairs[0] else None)
-    reference = inherited_reference if inherited_reference is not None else number(choices, "reference")
-    read = "pairs" if pairs and measure == pairs[0] else "reference" if reference is not None else ""
+    read = "pairs" if pairs and measure == pairs[0] else ""
     if manual_pairs or "pairs" in proposed:  # chosen here: «before» becomes the measure
         numbers = ["", *(c for c in project["columns"] if I.kind(data[c]) == "numeric")]
         out += [*unread("pairs"), *(_select(state, name, numbers, True, T.PAGE["no_value"]) for name in PAIRS)]
@@ -454,7 +559,7 @@ def box(state, *, anchors=False) -> list[tuple]:
         out.append(line("pairs", before=pairs[0], after=pairs[1]))
     out += statement("long_pairs", "long_pairs")
     comparison = choices["comparison_col"]
-    if comparison and comparison == s.comparison_col:  # with pairs/reference, no groups to choose
+    if comparison and comparison == s.comparison_col:  # with pairs, no groups to choose
         values = levels(data[s.comparison_col], len(data))
         two = s.other_group is not None or choices["other_group"] is not None
         out += [said("comparison", s.comparison_quote, col=s.comparison_col),
@@ -469,42 +574,17 @@ def box(state, *, anchors=False) -> list[tuple]:
         elif comparison:
             values = ["", *levels(data[comparison], len(data))]
             out += [_select(state, name, values, True, T.PAGE["no_value"]) for name in ("worse_group", "other_group")]
-    elif not s.pairs and reference is None:
+    elif not s.pairs:
         out.append(line("comparison.none"))
-    if inherited_reference is not None:
-        out.append(line("reference", v=inherited_reference))
-    elif measure and (manual_reference or reconsidered or "reference" in proposed):
-        out += [*([] if reconsidered or manual_reference else unread("reference")), _text(state, "reference")]
-    if reference is not None:
-        out.append(_select(state, "expected_side", ["", *SIDES], none=T.PAGE["no_value"]))
-    if numeric and choices["measure_type"] != "count":
-        if same_measure and s.specs and not manual_specs:
-            out.append(line("specs", limits=limits_text(s, lambda text, **v: say(state, text, **v))))
-        elif manual_specs or reconsidered or "specs" in proposed:
-            out += [*([] if reconsidered or manual_specs else unread("specs")),
-                    _text(state, "spec_lower"), _text(state, "spec_upper")]
     column = defect_column(project)
     out += unread("no_defect")
     if column:
         out.append(_select(state, "no_defect", ["", *levels(data[column], 20)], True, T.PAGE["no_value"]))
-    out += unread("order_col")
-    orders = [n for n, c in project["draft"]["roles"].items() if c.role == "order"]
-    out += unread("stream_col")
-    if numeric and orders:
-        out.append(_select(state, "stream_col", ["", *project["columns"]], True, T.PAGE["all_rows"]))
-        out += [line("shared", col=o, k=k, n=int(data[o].notna().sum())) for o in orders if (k := I.shared(data[o]))]
-        stream = choices["stream_col"]
-        if stream and stream == s.stream_col and s.stream_reason:
-            out.append(line("stream_reason", reason=s.stream_reason))
-        if stream:
-            out.append(line("charts", k=data[stream].nunique(), col=stream))
-    if written(choices, "target") or (reconsidered and measure and (reselected or not s.target)):
-        out.append(_text(state, "target"))
-    elif s.target or "target" not in proposed:
+    if written(choices, "target") or "target" in proposed and not s.target:
+        out += [*([] if written(choices, "target") else unread("target")), _text(state, "target")]
+    else:
         out.append(("line", say(state, T.LINES["target"], target=s.target) if s.target
                     else say(state, T.LINES["target.none"])))
-    else:
-        out += [*unread("target"), _text(state, "target")]
     out += [*unread("reliability"), _select(state, "reliability", list(RELIABILITY))]
     out += statement("inadequate_part", "inadequate_part") + statement("change", "change")
     if written(choices, "cause_text"):
@@ -547,11 +627,14 @@ def check(state) -> tuple[str, list[str]]:
         off.append(say(state, T.PAGE["pairs_both"]))
     elif before and measure != before:
         off.append(say(state, T.PAGE["pairs_measure"]))
-    stream = choices["stream_col"]
-    if stream and (stream == measure or roles[stream].role in ("measure", "order")):
+    stream, order = choices["stream_col"], choices.get("order_col")
+    if stream and (stream == measure or stream == order or roles[stream].role in ("measure", "order")):
         off.append(say(state, T.PAGE["stream.same"]))
+    if order and order == measure:
+        off.append(say(state, T.PAGE["order.same"], col=order))
+    off += [say(state, T.PAGE[key], **slots) for key, slots in requirement_problems(project, data)]
     if measure and measure == comparison:
         off.append(say(state, T.PAGE["measure.comparison"], col=measure))
-    elif measure and yes_no(project, data, measure) and choices["event"] is None:
+    elif measure and yes_no(project, data, measure) and choices["event"] is None and choices.get("desired") is None:
         off.append(say(state, T.PAGE["event"], col=measure))
     return say(state, T.PAGE["counter"], k=len(causes)), off
