@@ -1722,10 +1722,11 @@ def where_text(chain) -> str:
 
 
 def capability_lines(chain) -> list[str]:
-    """For each capability analysis on the confirmed limits (the latest of each process), two lines computed here: the
-    values outside the limits, with their share in percent, and where the mean lies against the middle of the limits,
-    in units of the measure, in standard deviations and in percent of the tolerance (10 December 2026: the judge wrote
-    1.6% for 1599 ppm, and «centred» for a mean 0.79 standard deviations below the middle)."""
+    """For each capability analysis on the confirmed limits (the latest of each process), three lines computed here: the
+    values outside the limits, with their share in percent; where the mean lies against the middle of the limits, in
+    units of the measure, in standard deviations and in percent of the tolerance; Cp against the threshold, which says
+    whether the spread alone would meet it (10 December 2026: the judge wrote 1.6% for 1599 ppm, «centred» for a mean
+    0.79 standard deviations below the middle, and «the spread is enough» with Cp 1.145 below 1.33)."""
     low, high = chain.confirmed.limits
     measure, latest = chain.confirmed.measure, {}
     for entry in chain.results:
@@ -1751,6 +1752,15 @@ def capability_lines(chain) -> list[str]:
             lines.append(f"{entry['ref']}: mean of `{measure}`{where}: {figure(mean)}, {figure(abs(gap))} {side} the "
                          f"middle of the limits {figure(middle)}{spread}, {100 * abs(gap) / (high - low):.1f}% of the "
                          "tolerance")
+        cp, threshold = metrics.get("cp"), metrics.get("cpk_threshold")
+        if isinstance(cp, (int, float)) and isinstance(threshold, (int, float)):
+            if cp < threshold:
+                reading = ("with the mean at the middle the spread alone would still not meet it: the shortfall comes "
+                           "from the spread, and from the location as far as Cpk is lower than Cp")
+            else:
+                reading = "with the mean at the middle the spread alone would meet it: the shortfall comes from the location"
+            lines.append(f"{entry['ref']}: Cp of `{measure}`{where} (the capability with the mean at the middle): "
+                         f"{figure(cp)} {'<' if cp < threshold else '>='} {figure(threshold)} (the threshold): {reading}")
     return lines
 
 
