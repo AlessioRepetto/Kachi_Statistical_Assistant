@@ -121,7 +121,7 @@ question.
 """
 
 PHASE_LINE = {
-    "Measure": """Phase Measure: how good is the performance today, and can these data be trusted to say it? No cause is looked for in
+    "Measure": """Phase Measure: how good is the performance today, and can the data and the measurement say it? No cause is looked for in
 this phase: a difference seen here is kept, with its conditions, as a lead for Analyze. The counts against the
 specification limits are computed by Python (confirmed_define.facts_computed_by_python) and written by the
 application: never write counts against the limits in for_person.
@@ -214,10 +214,11 @@ Satisfied when the results contain
 - for a measure of good and bad units: the overall share, with the number of units it is computed on.
 
 In reading and for_person: an odd shape is a lead, never a finding (two peaks suggest groups mixed together, a few
-separate values ask to be looked at, a sudden cut suggests a selection or a full scale). for_person covers step 1
-too: how complete the data are and for which part, then the distribution. Whether the measure can be relied on is
-confirmed_define.measure_reliability: when it was not verified, never write that the data or the measure are
-reliable; the application says it in the delivery.
+separate values ask to be looked at, a sudden cut suggests a selection or a full scale). Points beyond the whiskers
+are outliers by the quartile rule, with the program's line on them; never values outside the specification limits.
+for_person covers step 1 too: how complete the data are and for which part, then the distribution. Whether the
+measure can be relied on is confirmed_define.measure_reliability: when it was not verified, never write that the
+data or the measure are reliable; the application says it in the delivery.
 
 Examples, from other cases
 - results: r1, the distribution of `cycle_time_s` of all the cells together; parallel processes `cell` confirmed. →
@@ -466,8 +467,9 @@ CRITERION_TOOLS = {
 DEFINE_GUIDANCE = """confirmed_define: what the person confirmed in Define, the only source of these items. The
 application makes the tools respect them and refuses, with the reason, a call that does not.
 - measure: the column every analysis of the measure reads.
-- measure_reliability: whether the person confirmed in Define that the measure can be trusted; «not verified» means
-  that nobody checked it: never say that the data or the measure are reliable.
+- measure_reliability: whether the person confirmed in Define that the measure can be trusted, that is the measuring
+  system (instrument and method), never whether the data are complete or represent the production; «not verified»
+  means that nobody checked it: never say that the data or the measure are reliable.
 - requirement: the target value, the specification limits, or the desired value of a measure by categories. When it
   says that none was confirmed, there is no requirement: Measure describes the starting situation, Analyze looks for
   the associations, and nothing you write speaks of a target or of limits.
@@ -1721,6 +1723,34 @@ def where_text(chain) -> str:
         + T.WHERE["association"]
 
 
+QUARTILE_RULE_SHARE = 0.00698  # beyond Q1 - 1.5 IQR or Q3 + 1.5 IQR under a normal distribution: 2 P(Z > 2.698)
+
+
+def outlier_lines(chain) -> list[str]:
+    """For each box plot of the measure, one line per group computed here: the outliers by the quartile rule with its
+    two thresholds, and how many the rule marks in values from a normal distribution of the same size (10 December
+    2026: the judge read the threshold 494.7 as the limit 495, and «outlier» alone suggests anomalies)."""
+    lines = []
+    for entry in chain.results:
+        source = entry.get("source") or {}
+        if source.get("capability") != "boxplot_chart":
+            continue
+        args = source.get("arguments") or {}
+        column, by = chain.confirmed.conceal(args.get("column") or ""), args.get("group_col")
+        for row in _records((entry["item"].get("tables") or {}).get("box_stats")):
+            n, below, above = row.get("n"), row.get("n_below"), row.get("n_above")
+            if not all(isinstance(x, (int, float)) for x in (n, below, above)) or n <= 0:
+                continue
+            group = row.get("group")
+            where = "" if group in (None, "(all values)") else f", `{by}` = {group}" if by else f", {group}"
+            lines.append(f"{entry['ref']}: outliers by the quartile rule of `{column}`{where} (below Q1 - 1.5 IQR = "
+                         f"{figure(row.get('fence_low'))} or above Q3 + 1.5 IQR = {figure(row.get('fence_high'))}): "
+                         f"{below + above:g} of {n:g} ({100 * (below + above) / n:.2f}%), {below:g} below, {above:g} "
+                         f"above; values from a normal distribution give about {100 * QUARTILE_RULE_SHARE:.1f}% "
+                         f"({QUARTILE_RULE_SHARE * n:.0f} of {n:g})")
+    return lines
+
+
 def capability_lines(chain) -> list[str]:
     """For each capability analysis on the confirmed limits (the latest of each process), three lines computed here: the
     values outside the limits, with their share in percent; where the mean lies against the middle of the limits, in
@@ -1774,7 +1804,7 @@ def verdict_lines(chain) -> list[str]:
         word = {"lower": "the lower limit", "upper": "the upper limit", "target": "the target"}[item["side"]]
         lines.append(f"{item['ref']}: {item['what']} of `{measure}`{where}: {figure(item['value'])} {item['sign']} "
                      f"{figure(item['limit'])} ({word})")
-    lines += capability_lines(chain)
+    lines += outlier_lines(chain) + capability_lines(chain)
     for entry in chain.results:
         source, item = entry.get("source") or {}, entry["item"]
         cap, metrics = source.get("capability"), item.get("key_metrics") or {}
@@ -2081,7 +2111,14 @@ def chat(chain, page, message, model, ports, heading, *, opening=False, forced=N
         approved = (prepared_proposal(page, model, tools, chain.confirmed)
                     if form.get("valid") and form.get("outcome") == OUTCOME_PROCEED and label is None
                     and forced is None else [])
-        if approved:
+        problems = proposal_problems(chain, page, approved) if approved else []
+        if problems:
+            # checked before the «yes», as a click would be: a proposal that cannot run gets no «yes» (10 December 2026)
+            approved = []
+            because = _short(" ".join(problems), REASON_CHARS)
+            kind, outcome = REFUSED, [f"refused by the application before the yes: {because}"]
+            fixed = say(page, T.PAGE["step_proposal_refused"], reason=because)
+        elif approved:
             # the chat proposed analyses: they are prepared as calls of this step only and the application approves
             # exactly those, once, as the button would (user decision of 9 December 2026); never a «yes» without them
             kind = ASKS_TO_PROCEED
@@ -2124,6 +2161,37 @@ def chat(chain, page, message, model, ports, heading, *, opening=False, forced=N
         return chat(chain, page, say(page, T.PAGE["step_proceed"]), model, ports, heading, forced=approved,
                     label=f"{label.split(' (')[0]} (the proposal approved by the application)")
     return failed and not run
+
+
+def proposal_problems(chain, page, calls) -> list[str]:
+    """The checks a click runs before any calculation, on the analyses the chat proposed: the form of the calls (after
+    the division by process), the data the analysis needs and its parameters. The reasons, empty when it can run."""
+    from src.agent.conversation import get_capability
+    from src.agent.conversation_tools import calls_to_plan
+    from src.agent.validation import check_dataset_contract, resolve_parameters
+
+    confirmed, data = chain.chat_define(), page.get("data")
+    named = [{**call, "id": call.get("id") or f"choice{index}", "args": {**call["args"], "_execute": True}}
+             for index, call in enumerate(calls, 1)]
+    if confirmed.internal_columns():
+        named = confirmed.expanded(confirmed.from_title(named))[0]
+    try:
+        plan, arguments, _ = calls_to_plan(named, chain.tool_ids)
+    except ValueError as exc:
+        return [f"the proposed analyses cannot be read as calls: {exc}"]
+    problems = []
+    for step in plan.steps:
+        capability = get_capability(step.capability_id)
+        if step.summary is not None:
+            continue  # a summary table is built and checked when it runs
+        found = check_dataset_contract(capability, data) if capability.dataset_required else None
+        issues = list(found.errors) if found is not None and not found.valid else []
+        if not issues:
+            resolved = resolve_parameters(capability, arguments[step.step_id],
+                                          data if capability.dataset_required else None, page.get("agent_tables"))
+            issues = list(resolved.issues) + [f"missing {name}" for name in resolved.missing_fields]
+        problems += [f"{step.capability_id}: {getattr(issue, 'message', issue)}" for issue in issues]
+    return [confirmed.conceal(item) for item in dict.fromkeys(problems)]
 
 
 def check_selection(chain, data) -> None:

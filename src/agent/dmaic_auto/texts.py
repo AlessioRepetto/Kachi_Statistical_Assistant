@@ -695,6 +695,7 @@ PAGE = {
     "step_not_possible": "Not run: not part of this step. Reason: {reason}",
     "step_already_done": "Already done: {refs}",
     "step_no_analysis": "No analysis was run for this question.",
+    "step_proposal_refused": "Not run: the application refused the analyses proposed. Reason: {reason}",
     "step_proceed": "Yes, go ahead with the analyses you proposed.",
     "no_summary": "The assessment ended without a phase summary.",
     "questions": "Answer in the form below: a box for each question and a free note at the end, all optional, then "
