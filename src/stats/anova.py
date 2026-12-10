@@ -107,6 +107,7 @@ def run_two_way_anova(
         "factor_a_levels": int(df["factor_a"].nunique()),
         "factor_b_levels": int(df["factor_b"].nunique()),
         "include_interaction": include_interaction,
+        "factor_names": {"factor_a": factor_a, "factor_b": factor_b},
         "anova_table": anova_df,
         "decisions": decisions_df,
         "model": model,
@@ -131,19 +132,38 @@ def interpret_one_way_anova(result: dict) -> str:
     )
 
 
+INTERACTION_TERM = "C(factor_a):C(factor_b)"
+
+
+def _p_text(p: float) -> str:
+    return "p < 0.001" if p < 0.001 else f"p = {p:.3g}"
+
+
 def interpret_two_way_anova(result: dict) -> str:
-    table = result["anova_table"]
+    """The test of every term with its outcome and p-value, named with the columns of the data, and the outcome of the
+    interaction in words: the lines of the interaction chart are a description, the interaction term is the test."""
     alpha = result["alpha"]
-    significant = []
-    for _, row in table.iterrows():
-        p = row.get("PR(>F)", np.nan)
-        term = str(row.get("term", ""))
-        if pd.notna(p) and term.lower() != "residual" and p < alpha:
-            significant.append(term)
-    if significant:
-        return (
-            "Terms significant at the chosen level: " + ", ".join(significant) + ". "
-            "If the interaction is significant, interpret the main effects alone with caution: "
-            "the effect of one factor may depend on the level of the other."
-        )
-    return "No main effect or interaction is statistically significant at the selected alpha level."
+    names = result.get("factor_names") or {}
+    a, b = names.get("factor_a", "factor_a"), names.get("factor_b", "factor_b")
+    labels = {"C(factor_a)": f"'{a}'", "C(factor_b)": f"'{b}'", INTERACTION_TERM: f"interaction '{a}' × '{b}'"}
+    outcomes, interaction = [], None
+    for _, row in result["anova_table"].iterrows():
+        term, p = str(row.get("term", "")), row.get("PR(>F)", np.nan)
+        if term.lower() == "residual":
+            continue
+        if term == INTERACTION_TERM:
+            interaction = bool(p < alpha) if pd.notna(p) else None
+        outcomes.append(f"{labels.get(term, term)} "
+                        + (f"{'significant' if p < alpha else 'not significant'} ({_p_text(float(p))})"
+                           if pd.notna(p) else "not tested (no p-value)"))
+    text = "Test of each term at the chosen level: " + "; ".join(outcomes)
+    if INTERACTION_TERM not in set(result["anova_table"]["term"].astype(str)):
+        return (text + f". The model has no interaction term: this result does not say whether the effect of '{b}' "
+                f"depends on '{a}'; the lines of the interaction chart are not tested.")
+    if interaction:
+        return (text + ". Interpret the main effects alone with caution: the effect of one factor may depend on the "
+                "level of the other.")
+    if interaction is False:
+        return (text + f". These data do not show that the effect of '{b}' depends on '{a}': a crossing or a changing "
+                "distance between the lines of the interaction chart is within chance variation.")
+    return text + "."

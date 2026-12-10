@@ -132,8 +132,7 @@ def two_way_anova_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentTo
                          **figure["metrics"], **residuals["metrics"]})
     tables = {**figure["tables"], **residuals["tables"]}
     tables["shape_measures"] = figure["tables"]["shape_measures"] + residuals["measures"]
-    interpretation = (interpret_two_way_anova(result) + f" In the technical terms factor_a = {factor_a}, "
-                      f"factor_b = {factor_b}." + ANOVA_ASSUMPTIONS)
+    interpretation = interpret_two_way_anova(result) + ANOVA_ASSUMPTIONS
     return AgentToolResult(
         capability_id="two_way_anova",
         key_metrics=metrics,

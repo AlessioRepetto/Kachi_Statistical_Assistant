@@ -218,7 +218,7 @@ separate values ask to be looked at, a sudden cut suggests a selection or a full
 are outliers by the quartile rule, with the program's line on them; never values outside the specification limits.
 for_person covers step 1 too: how complete the data are and for which part, then the distribution. Whether the
 measure can be relied on is confirmed_define.measure_reliability: when it was not verified, never write that the
-data or the measure are reliable; the application says it in the delivery.
+measure is reliable; the application says it in the delivery.
 
 Examples, from other cases
 - results: r1, the distribution of `cycle_time_s` of all the cells together; parallel processes `cell` confirmed. →
@@ -469,7 +469,7 @@ application makes the tools respect them and refuses, with the reason, a call th
 - measure: the column every analysis of the measure reads.
 - measure_reliability: whether the person confirmed in Define that the measure can be trusted, that is the measuring
   system (instrument and method), never whether the data are complete or represent the production; «not verified»
-  means that nobody checked it: never say that the data or the measure are reliable.
+  means that nobody checked it: never say that the measure is reliable.
 - requirement: the target value, the specification limits, or the desired value of a measure by categories. When it
   says that none was confirmed, there is no requirement: Measure describes the starting situation, Analyze looks for
   the associations, and nothing you write speaks of a target or of limits.
@@ -1562,8 +1562,8 @@ def step_boxes(chain, phase: str, index: int) -> list[dict]:
                  else [(a, b) for i, a in enumerate(grouped) for b in grouped[i + 1:]])
         for pair in pairs:
             def fits(cap, args, pair=pair):
-                if kind == "yes_no":
-                    return (cap == "grouped_numeric_summary" and args.get("label_col") == measure
+                if kind == "yes_no" and cap == "grouped_numeric_summary":  # the table of the shares, or the ANOVA below
+                    return (args.get("label_col") == measure
                             and {args.get("group_col"), args.get("group_col_2")} == set(pair))
                 return (cap == "two_way_anova" and args.get("response_col") == measure
                         and {args.get("factor_a"), args.get("factor_b")} == set(pair)
@@ -1838,44 +1838,51 @@ def verdict_lines(chain) -> list[str]:
     return [chain.confirmed.conceal(line) for line in lines]
 
 
+# The check of the texts of Analyze is OFF (user decision of 10 December 2026). Measured on 127 texts × 3 runs with
+# mistral-small-latest (evaluation/assessment_conduttore_sonda/misura_controllo_sintesi/): 96.7% of its alarms on the
+# real texts were false, every correct text got at least one, and it missed most wrong sentences on interactions.
+# It sent back correct texts and caught almost nothing. With it off: no check call, no send-back, `chain.checks` and
+# `chain.flagged_texts` stay empty. To turn it on again: True, then measure it again on the same bench.
+SYNTHESIS_CHECK_ON = False
+
 CHECK_TEXT = """You compare a text written for a person with the results of an assessment, which the application wrote
-one per line. Answer contradicts true only when a sentence of the text says the opposite of a line:
+one per line. List in contradictions every sentence of the text that says the opposite of a line, each with that line;
+an empty list when no sentence does. A sentence says the opposite of a line when it gives:
 - a value above a limit or a target that a line puts below it, or the other way round;
 - a relation, a difference, a signal or an interaction where a line says there is none or that the shape is not
   clear, or the other way round;
 - two columns said not separable when a line says it of another pair, or what a line says of one column given to
   another column;
-- the measure or the data called reliable, or trustworthy, when a line says that the reliability of the measure was not
+- the measure called reliable, or trustworthy, when a line says that the reliability of the measure was not
   verified.
 A sentence that only explains, leaves something out or is more cautious than a line does not contradict it.
-sentence: the sentence of the text that contradicts a line, word for word as it is in the text; empty when contradicts
-is false.
-line: the line it contradicts, word for word as it is in lines_of_the_application; empty when contradicts is false.
-Before answering true, read the line again next to the sentence: they must say opposite things about the same
-quantity, the same columns and the same process.
+sentence: the sentence of the text that contradicts a line, word for word as it is in the text.
+line: the line it contradicts, word for word as it is in lines_of_the_application.
+Before listing a pair, read the line again next to the sentence: they must say opposite things about the same
+quantity, the same columns and the same process. List them all, not only the first: a text may contradict several
+lines; a sentence that contradicts two lines is listed once with each.
 
 Examples, from other cases
 - line «r4: mean of `torque_nm`, `station` = 2: 11.8 < 12 (the lower limit)»; text «La stazione 2 ha una coppia media
-  di 11,8 Nm, sopra il limite inferiore di 12 Nm.» → contradicts true; sentence: that sentence; line: that line.
+  di 11,8 Nm, sopra il limite inferiore di 12 Nm.» → listed; sentence: that sentence; line: that line.
 - line «r9: Scatter chart (`wait_min`, `staff_on_shift`): all together not clear»; text «Wait time drops steadily as
-  more staff are on shift.» → contradicts true.
+  more staff are on shift.» → listed.
 - line «r6: mean of `fill_g`, `nozzle` = 3: 248.2 > 245 (the lower limit)»; text «La buse 3 remplit en moyenne
-  248,2 g, moins que les buses 1 et 2.» → contradicts false: the line says nothing of the other nozzles.
-- line «Reliability of the measure `weight_g`: not verified»; text «Les pesées sont fiables : on peut s'appuyer sur
-  ces chiffres.» → contradicts true.
+  248,2 g, moins que les buses 1 et 2.» → not listed: the line says nothing of the other nozzles.
+- lines «Reliability of the measure `weight_g`: not verified», «r3: Two-way ANOVA (`weight_g` by `oven` and
+  `recipe`): C(oven): significant; C(recipe): not significant; C(oven):C(recipe): not significant»; text «Les pesées
+  sont fiables. L'effet de la recette dépend du four.» → two pairs listed: the first sentence with the first line,
+  the second sentence with the second line.
 - lines «r12: `supplier` in the selection of the columns: holds», «r12: `operator` in the selection of the columns:
   not separable from `shift`»; text «El proveedor es lo que más pesa; el operador y el turno no se pueden separar.»
-  → contradicts false; sentence empty."""
+  → nothing listed: contradictions empty."""
 
 
-class SynthesisCheck(BaseModel):
-    """The answer of the check of the synthesis (decision 6): whether it contradicts a line, and the sentence."""
+class Contradiction(BaseModel):
+    """One sentence of the text that says the opposite of a line of the application, with that line."""
     model_config = ConfigDict(extra="ignore")
-    contradicts: bool = Field(description="True only when a sentence of the text says the opposite of a line.")
-    sentence: str = Field(default="", description="The sentence of the text that contradicts a line, word for word; "
-                                                  "empty when contradicts is false.")
-    line: str = Field(default="", description="The line of the application it contradicts, word for word; empty when "
-                                              "contradicts is false.")
+    sentence: str = Field(default="", description="The sentence of the text that contradicts the line, word for word.")
+    line: str = Field(default="", description="The line of the application it contradicts, word for word.")
 
     @field_validator("sentence", "line", mode="before")
     @classmethod
@@ -1883,10 +1890,30 @@ class SynthesisCheck(BaseModel):
         return _text(value)
 
 
+class SynthesisCheck(BaseModel):
+    """The answer of the check of the synthesis (decision 6): every sentence that contradicts a line, with the line."""
+    model_config = ConfigDict(extra="ignore")
+    contradictions: list[Contradiction] = Field(
+        default_factory=list, description="Every sentence of the text that says the opposite of a line, each with that "
+                                          "line; empty when no sentence does.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_pair(cls, value):
+        """The earlier form of one pair (contradicts, sentence, line) is read as a list of one pair or of none."""
+        if isinstance(value, dict) and "contradictions" not in value and "contradicts" in value:
+            pair = {"sentence": value.get("sentence"), "line": value.get("line")}
+            return {"contradictions": [pair] if value.get("contradicts") else []}
+        if isinstance(value, dict) and value.get("contradictions") is None and "contradictions" in value:
+            return {**value, "contradictions": []}
+        return value
+
+
 def check_synthesis(chain, model, text: str) -> dict:
-    """One call of a model: the verdict lines of Python and the synthesis; it answers whether the synthesis contradicts
-    a line, with the sentence. The application's structured output; what was asked and read is kept in
-    `Chain.checks`."""
+    """One call of a model: the verdict lines of Python and the synthesis; it answers with every sentence of the
+    synthesis that contradicts a line, each with the line. A pair counts (`grounded`) only with its line found among the
+    lines and its sentence found in the text (P3); the others stay in the record. The application's structured output;
+    what was asked and read is kept in `Chain.checks`."""
     from langchain_core.messages import HumanMessage, SystemMessage
     from src.agent.llm_factory import invoke_structured
 
@@ -1896,14 +1923,13 @@ def check_synthesis(chain, model, text: str) -> dict:
                 HumanMessage(content=json.dumps(payload, ensure_ascii=False, indent=1))]
     try:
         form = invoke_structured(model, SynthesisCheck, messages)
-        record = {"valid": True, **form.model_dump()}
-        if record["contradicts"]:  # P3: a contradiction counts only with its line and its sentence, both as given
-            plain = lambda value: " ".join(str(value).split()).strip(" «»\"'")
-            line = next((item for item in lines if plain(item) == plain(record["line"])), None)
-            record["grounded"] = line is not None and bool(plain(record["sentence"])) and \
-                plain(record["sentence"]) in " ".join(text.split())
-            if line is not None:
-                record["line"] = line
+        plain = lambda value: " ".join(str(value).split()).strip(" «»\"'")
+        flat, pairs = " ".join(text.split()), []
+        for pair in form.contradictions:
+            line = next((item for item in lines if plain(item) == plain(pair.line)), None)
+            grounded = line is not None and bool(plain(pair.sentence)) and plain(pair.sentence) in flat
+            pairs.append({"sentence": pair.sentence, "line": pair.line if line is None else line, "grounded": grounded})
+        record = {"valid": True, "contradictions": pairs}
     except Exception as exc:
         record = {"valid": False, "error": _short(f"{type(exc).__name__}: {exc}", REASON_CHARS)}
     chain.checks.append({"lines": lines, "text": text, **record})
@@ -2441,29 +2467,42 @@ def _judge(chain, model, current) -> None:
 
 def _contradicted(chain, model, turn, entry: dict, current: int) -> bool:
     """The check of a text for the person against the verdict lines of Python (decision 6; ANALISI_PROVA_ACCORTEZZE.md,
-    P3 and P4: the synthesis and every other text of Analyze). It counts only with the line it contradicts, found among
-    the lines, and the sentence, found in the text. The first time for a step, the text is refused with the sentence
-    and the line as the note the judge reads, and one declaration of the step is used; the second time the text stays
-    and the sentence is kept for the limits of the delivery. True when refused."""
+    P3 and P4: the synthesis and every other text of Analyze). A pair of sentence and line counts only with the line
+    it contradicts, found among the lines, and the sentence, found in the text. The first time for a step, the text is
+    refused with every such pair as the note the judge reads, and one declaration of the step is used; the second time
+    the text stays and every such sentence is kept for the limits of the delivery. True when refused."""
+    if not SYNTHESIS_CHECK_ON:
+        return False
     check = check_synthesis(chain, model, turn.for_person)
-    entry["check"] = {key: value for key, value in check.items() if key != "lines"}
-    sentence = " ".join(str(check.get("sentence") or "").split())
-    if not (check.get("valid") and check.get("contradicts") and check.get("grounded")):
+    entry["check"] ={key: value for key, value in check.items() if key != "lines"}
+    found = list(dict.fromkeys((" ".join(str(pair.get("sentence") or "").split()), pair["line"])
+                               for pair in check.get("contradictions") or [] if pair.get("grounded")))
+    if not (check.get("valid") and found):
         return False
     step = CRITERIA[chain.phase][current]
     synthesis = current == SYNTHESIS_CRITERION
     if chain.text_rejected.get(step):
-        # the second time the text stays: the sentence is recorded, never shown, the synthesis too (user decision of
+        # the second time the text stays: the sentences are recorded, never shown, the synthesis too (user decision of
         # 9 December 2026: in three live runs no sentence of the synthesis kept as a limit was wrong)
-        chain.flagged_texts.append({"step": step, "sentence": sentence, "line": check["line"], "shown": False})
+        chain.flagged_texts += [{"step": step, "sentence": sentence, "line": line, "shown": False}
+                                for sentence, line in found]
         return False
     chain.text_rejected[step] = 1
     what = "synthesis" if synthesis else "text for the person"
-    chain.judge_notice = (f"The check of the application found that the sentence «{sentence}» of your {what} may "
-                          f"contradict this result: «{check['line']}». Read them again side by side: if they say "
-                          "opposite things about the same quantity, the same columns and the same process, write the "
-                          "text again true to the result; otherwise keep it as it is.")
-    entry["outcome"] = f"{what} sent back once by the check: «{sentence}» against «{check['line']}»"
+    if len(found) == 1:
+        (sentence, line), = found
+        chain.judge_notice = (f"The check of the application found that the sentence «{sentence}» of your {what} may "
+                              f"contradict this result: «{line}». Read them again side by side: if they say "
+                              "opposite things about the same quantity, the same columns and the same process, write "
+                              "the text again true to the result; otherwise keep it as it is.")
+    else:
+        pairs = "; ".join(f"the sentence «{sentence}» against the result «{line}»" for sentence, line in found)
+        chain.judge_notice = (f"The check of the application found {len(found)} sentences of your {what} that may "
+                              f"contradict a result: {pairs}. Read each sentence again side by side with its result: "
+                              "if they say opposite things about the same quantity, the same columns and the same "
+                              "process, write that part again true to the result; otherwise keep it as it is.")
+    entry["outcome"] = f"{what} sent back once by the check: " + "; ".join(
+        f"«{sentence}» against «{line}»" for sentence, line in found)
     chain.judge_due = True
     if synthesis:  # the synthesis keeps its earlier accounting (decision 6); a step never uses a request for it
         chain.synthesis_rejected += 1
