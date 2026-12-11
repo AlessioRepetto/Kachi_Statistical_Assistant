@@ -626,6 +626,8 @@ def roles_screen() -> None:
             _, _, label, options, names, current = entry
             if name in ("event", "worse_group", "other_group", "desired"):  # options follow the measure
                 key += f"_{options[1:]}"
+            if name == "period":  # Python emptied it (another order or measure): the menu is drawn again
+                key += f"_p{draft.get('period_epoch', 0)}"
             chosen[name] = choices_panel.selectbox(label, options, index=options.index(current) if current in options else 0,
                                                    format_func=names.get, key=key)
         questions(choices_panel, associated.get(name, name))

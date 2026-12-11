@@ -353,6 +353,8 @@ class ConfirmedDefine:
     stream_col: str | None = None
     streams: tuple[tuple[Any, str], ...] = ()
     desired: bool = False  # the value that counts follows from a desired value the person confirmed
+    # the columns of rational subgroups the person confirmed in Define (correction of 11 December 2026, caso_L_periodo)
+    subgroups: tuple[str, ...] = ()
 
     def measures(self) -> tuple[str, ...]:
         """The measure and its column for each parallel process: the requirement holds for all of them."""
@@ -391,6 +393,16 @@ class ConfirmedDefine:
         if found and "process" not in out:
             out["process"] = found[0]
         return out
+
+    def confirmed_facts(self, calls: list[dict]) -> list[dict]:
+        """The calls with the facts the person confirmed in Define written in their arguments, before any check: a chart
+        of the subgroup means on a column of rational subgroups confirmed in Define has `rational_subgroups_confirmed`
+        true, whatever the model wrote (the person confirmed it). Only on that exact column: a call on another subgroup
+        column keeps the model's value, and its check."""
+        return [{**call, "args": {**call["args"], "rational_subgroups_confirmed": True}}
+                if call.get("name") == "xbar_r_chart" and isinstance(call.get("args"), dict)
+                and isinstance(call["args"].get("subgroup_col"), str) and call["args"]["subgroup_col"] in self.subgroups
+                else call for call in calls]
 
     def from_title(self, calls: list[dict]) -> list[dict]:
         """The calls with an argument that names a process by the readable title the application itself wrote
@@ -509,6 +521,9 @@ class ConfirmedDefine:
         if self.order_mode == "unchecked":
             return []
         cap, issues = step.capability_id, []
+        if cap in TIME_CHARTS and step.summary is not None:
+            return [Issue(code=IssueCode.INVALID_PARAMETER, field=summary_table.FIELD, step_id=step.step_id,
+                          message=SUMMARY_CHART_REFUSAL)]
 
         on_table = ""
         if step.summary is not None:  # the refusal names the summary table, never a fact of the file
@@ -558,6 +573,9 @@ class ConfirmedDefine:
         return issues
 
 
+# In the Statistical Assessment the control charts read the rows (the samples are made by a period column).
+SUMMARY_CHART_REFUSAL = ("In the Statistical Assessment a control chart reads the rows: a period column of the time "
+                         "order groups them into samples, and the application divides the chart by process.")
 TIME_CHARTS = {"imr_chart": ("value_col",), "xbar_r_chart": ("value_col",), "p_chart": ("defective_col",),
                "c_chart": ("count_col", "label_col")}  # the charts over time and the column of the measure they read
 
@@ -793,6 +811,12 @@ def known_over_declared(tool_calls: list[dict], tag: str | None, turn_language: 
             trace.append({"node": "language_known", "outcome": "replaced", "language": turn_language})
         return turn_language
     return tag
+
+
+def _tool_schema(item: str, confirmed_define) -> dict:
+    """The schema of a tool for the model. In the Statistical Assessment (a confirmed Define) a control chart reads
+    the rows, never a summary table: its schema has no summary table parameter (`ConfirmedDefine.refusals`)."""
+    return capability_tool(get_capability(item), summary=not (confirmed_define is not None and item in TIME_CHARTS))
 
 
 def _invoke(model, messages, tools=None, tool_choice=None):
@@ -1264,7 +1288,7 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
                     "visible": list(dict.fromkeys([*(call["name"] for call in calls), *visible]))}
         service = [] if conducted else [*side_tools(consult=True), record_facts_tool(), update_investigation_tool()]
         response = declared(invoke_writing(
-            messages, [capability_tool(get_capability(item)) for item in visible] + service, choose))
+            messages, [_tool_schema(item, confirmed_define) for item in visible] + service, choose))
         calls = [item for item in _calls(response) if item.get("name") not in NOTE_TOOLS]
         if (not conducted and any(item.get("name") == CONSULT for item in calls)
                 and not any(item.get("name") in CHAT_ACTIONS for item in calls)):  # mixed: refused by report_turn
@@ -1283,7 +1307,7 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
             next_visible = visible if given is not None else list(dict.fromkeys([*selected, *visible]))[:10]
             messages += [response, ToolMessage(content=json.dumps(reference, ensure_ascii=False),
                                                tool_call_id=consult["id"]), *fact_messages(outcomes)]
-            response = declared(invoke_writing(messages, [capability_tool(get_capability(item))
+            response = declared(invoke_writing(messages, [_tool_schema(item, confirmed_define)
                                                           for item in next_visible]
                                                + [*side_tools(), record_facts_tool(), update_investigation_tool()],
                                                choose))
@@ -1297,7 +1321,7 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
             try:
                 closing = assessment.facts_continue if assessment is not None else FACTS_CONTINUE
                 response = declared(invoke_writing([*messages, SystemMessage(content=closing)],
-                                                   [capability_tool(get_capability(item)) for item in visible]
+                                                   [_tool_schema(item, confirmed_define) for item in visible]
                                                    + side_tools(), choose))
                 _calls(response)
             except (RuntimeError, ValueError):
@@ -1320,7 +1344,7 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         try:
             response = declared(invoke_writing([*state["messages"], AIMessage(content=prose),
                                                 SystemMessage(content=PREPARE)],
-                                               [capability_tool(get_capability(item)) for item in tools]))
+                                               [_tool_schema(item, confirmed_define) for item in tools]))
             prepared = prepared_calls(_calls(response), tools)
             if prepared:
                 calls_to_plan(prepared, tools)
@@ -1375,6 +1399,8 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         # process before the plan, so that the limit of five counts the calls that run (also after a button).
         if hidden:  # a process named by its readable title is read as its column (P2)
             calls = confirmed_define.from_title(calls)
+        if define_is_current:  # the facts the person confirmed in Define, before the checks
+            calls = confirmed_define.confirmed_facts(calls)
         expanded, made = confirmed_define.expanded(calls) if hidden else (calls, {})
         received["requested"], received["asked"] = len(expanded), len(calls)
         done, to_run, outcome = {}, expanded, None
@@ -1828,7 +1854,7 @@ def prepared_proposal(state, model, tools: list[str], confirmed_define: Confirme
         return []
     messages = [*_history(confirmed_define.conceal(session.messages)), SystemMessage(content=PREPARE)]
     try:
-        response = _invoke(model, messages, [capability_tool(get_capability(item)) for item in visible])
+        response = _invoke(model, messages, [_tool_schema(item, confirmed_define) for item in visible])
         calls = prepared_calls(_calls(response), visible)
     except (RuntimeError, ValueError):
         return []

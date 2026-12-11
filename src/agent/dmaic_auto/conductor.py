@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from dataclasses import dataclass, field, replace
 from typing import Literal
@@ -137,7 +138,8 @@ ASK_TEXT = {
         """Current step: 2. Distribution
 
 To be evaluated: the distribution of the values of the measure: its location, its variability and its shape, for
-each parallel process when they were confirmed.
+each parallel process when they were confirmed; when a time order column was confirmed, also how the values move
+along it (for a share of bad units, the share per period, on the reference_period of time_order).
 
 Examples of questions, from other cases
 - «Dove stanno i valori di `tempo_ciclo_s`, quanto variano e come sono distribuiti, per ciascuna `cella`?»
@@ -146,7 +148,7 @@ Examples of questions, from other cases
         """Current step: 3. Stability
 
 To be evaluated: whether the process is stable over time, in the time order confirmed in Define, for each parallel
-process when they were confirmed.
+process when they were confirmed. For a share of bad units, on the reference_period of time_order.
 
 Examples of questions, from other cases
 - «Is `torque_nm` stable over time, in the confirmed order, for each `station`?»
@@ -211,10 +213,13 @@ already established step 1 (the data); its state is in closed_steps.
 Satisfied when the results contain
 - for a numeric measure: its location, its variability and its shape, for each parallel process when they were
   confirmed, otherwise for the whole measure;
-- for a measure of good and bad units: the overall share, with the number of units it is computed on.
+- for a measure of good and bad units: the overall share, with the number of units it is computed on;
+- when a time order column was confirmed: how the values move along it (for a share of bad units, the share per
+  period, on the reference_period of time_order), for each parallel process when they were confirmed.
 
 In reading and for_person: an odd shape is a lead, never a finding (two peaks suggest groups mixed together, a few
-separate values ask to be looked at, a sudden cut suggests a selection or a full scale). Points beyond the whiskers
+separate values ask to be looked at, a sudden cut suggests a selection or a full scale); shifts, trends or cycles in
+time order are leads too, never a judgement of statistical control (that is step 3). Points beyond the whiskers
 are outliers by the quartile rule, with the program's line on them; never values outside the specification limits.
 for_person covers step 1 too: how complete the data are and for which part, then the distribution. Whether the
 measure can be relied on is confirmed_define.measure_reliability: when it was not verified, never write that the
@@ -234,7 +239,8 @@ To be evaluated: whether the process is in statistical control over time, in the
 
 Satisfied when the results contain, for each parallel process when they were confirmed, a control chart in the
 confirmed time order, of the kind that fits the measure (individual values, rational subgroups when confirmed, a
-share of bad units, a count of defects). The assistant has only the chart that fits these data. When the application
+share of bad units, a count of defects). For a share of bad units the chart is on the reference_period of time_order.
+The assistant has only the chart that fits these data. When the application
 or the tool refused it, with its reason, the step is partial with that refusal; no chart of another kind counts,
 because it does not fit these data.
 
@@ -449,8 +455,8 @@ CRITERION_TOOLS = {
     "Measure": (
         ("data_quality_profile", "numeric_summary", "categorical_summary", "iqr_outliers"),
         ("histogram_chart", "boxplot_chart", "bar_chart", "numeric_summary", "categorical_summary",
-         "grouped_numeric_summary", "normality_shapiro", "normality_anderson", "iqr_outliers"),
-        ("line_chart", "imr_chart", "xbar_r_chart", "p_chart", "c_chart", "grouped_numeric_summary"),
+         "grouped_numeric_summary", "normality_shapiro", "normality_anderson", "iqr_outliers", "line_chart"),
+        ("imr_chart", "xbar_r_chart", "p_chart", "c_chart"),
         ("normal_capability", "one_sample_ttest", "one_proportion_test_dataset", "pareto_analysis", "numeric_summary",
          "normality_shapiro", "normality_anderson")),
     "Analyze": (
@@ -473,9 +479,10 @@ application makes the tools respect them and refuses, with the reason, a call th
 - requirement: the target value, the specification limits, or the desired value of a measure by categories. When it
   says that none was confirmed, there is no requirement: Measure describes the starting situation, Analyze looks for
   the associations, and nothing you write speaks of a target or of limits.
-- time_order: the only order of the charts over time: its column, a period column the application made from it, or
-  the order of the rows. When none was confirmed, no chart over time can be made: the behaviour in time is not
-  assessable, and you say so.
+- time_order: the order of the charts over time: its column, a period column the application made from it, or the
+  order of the rows. reference_period, when present, is the period the charts over time of a share are made on; its
+  source says whether the person chose it in Define. When none was confirmed, no chart over time can be made: the
+  behaviour in time is not assessable, and you say so.
 - parallel_processes: when confirmed, the column of the processes and its values: each process is read on its own.
   The analyses that cannot divide by group (the charts over time and those that receive the specification limits)
   are run by the application once for each process, their results titled with the measure and the process. When none
@@ -695,7 +702,7 @@ def conditions(sheet, data) -> dict[str, list[str]]:
 
 
 def define(sheet, original_question: str, project_question: str | None = None, *, streams=None, facts=None,
-           periods=(), data=None) -> dict:
+           periods=(), data=None, default_period=False) -> dict:
     """The final Define choices and the person's words linked to the confirmed measurement: the four confirmed items
     (measure, requirement, time order, parallel processes, each said «none confirmed» when missing), the conditions to
     examine by groups and numeric, the person's hypothesis and the facts Python computed (PIANO_COLLOQUIO_CONFERME §3).
@@ -726,7 +733,7 @@ def define(sheet, original_question: str, project_question: str | None = None, *
             "original_question": original_question,
             "project_question": sheet.project_question or project_question or original_question,
             "measure": measure, "measure_reliability": RELIABILITY_VIEW.get(sheet.reliability, sheet.reliability),
-            "effect": sheet.effect, "population": sheet.population, "requirement": requirement(sheet), "time_order": time_order(sheet, periods),
+            "effect": sheet.effect, "population": sheet.population, "requirement": requirement(sheet), "time_order": time_order(sheet, periods, default_period),
             "parallel_processes": ({"column": sheet.stream_col, "values": list(streams),
                                     "counted": STREAMS_COUNTED.format(k=len(streams), col=sheet.stream_col,
                                                                       fit=max(1, 5 // len(streams)))}
@@ -780,13 +787,90 @@ def requirement(sheet) -> dict | str:
     return out or "none confirmed: no target value, no specification limits, no desired value"
 
 
-def time_order(sheet, periods=()) -> dict | str:
+PERIOD_SOURCES = {False: "chosen by the person in Define",
+                  True: "not indicated in Define: the day is used"}  # the source of the reference period
+
+
+def time_order(sheet, periods=(), default_period=False) -> dict | str:
+    """The confirmed time order. With a reference period (PIANO_PERIODO_DI_RIFERIMENTO): its column only, with its
+    source: chosen by the person in the box, or the day Python used when the menu was left empty (`default_period`,
+    correction of 11 December 2026); otherwise every period column the application made from the order."""
+    if sheet.order_col and getattr(sheet, "period", None):
+        return {"column": sheet.order_col,
+                "reference_period": {"column": periods[0] if periods else sheet.order_col,
+                                     "source": PERIOD_SOURCES[bool(default_period)]}}
     if sheet.order_col:
         return {"column": sheet.order_col, "period_columns_made_from_it": list(periods)}
     if sheet.row_order:
         return "the rows of the file, confirmed by the person as already in time order"
     return ("none confirmed: no chart over time can be made, and the behaviour in time is not assessable with these "
             "data")
+
+
+SAMPLES_NOTE = ("A chart of a share puts one point per sample of several units: its order is a period column, never the "
+                "time of each unit. A period fits when it gives about 20-25 samples or more, to estimate the limits, "
+                "and samples large enough that most of them contain counted units, so that one sample can show a "
+                "change.")
+
+
+def sample_sizes(data, measure: str, columns, streams: dict, event=None) -> dict:
+    """For each column of the time order (the confirmed one and the period columns made from it) and each process
+    (its internal column of the measure; the measure, as None, without processes): the samples its values make of the
+    rows with a value of the measure: how many, their rows (fewest, most, median) and, with `event` (a measure of good
+    and bad units), the average number of rows with the value that counts in a sample. Plain counts: nothing chosen."""
+    out = {}
+    targets = {value: column for value, column in streams.items()} if streams else {None: measure}
+    for order in columns:
+        if order not in data.columns:
+            continue
+        out[order] = {}
+        for process, column in targets.items():
+            if column not in data.columns:
+                continue
+            rows = data[column].notna() & data[order].notna()
+            sizes = data.loc[rows, order].value_counts()
+            if sizes.empty:
+                continue
+            item = {"samples": int(len(sizes)), "min_rows": int(sizes.min()), "max_rows": int(sizes.max()),
+                    "median_rows": float(sizes.median())}
+            if event is not None:
+                item["counted"] = float((data.loc[rows, column] == event).sum()) / len(sizes)
+            out[order][process] = item
+    return out
+
+
+def _two_digits(value: float) -> str:
+    """A number with two significant digits («0.6», «4.0», «18»)."""
+    if not value:
+        return "0"
+    rounded = round(value, 1 - int(math.floor(math.log10(abs(value)))))
+    return str(int(rounded)) if abs(rounded) >= 10 else str(rounded)
+
+
+def _span(values, form=str) -> str:
+    low, high = min(values), max(values)
+    return form(low) if form(low) == form(high) else f"{form(low)}-{form(high)}"
+
+
+def samples_view(chain) -> dict:
+    """The samples of each column of the time order in one line, as ranges over the processes; a column whose
+    samples are mostly one row says only its rows per sample."""
+    per = f" per {chain.confirmed.stream_col}" if chain.confirmed.streams else ""
+    view = {}
+    for order, by_process in chain.samples.items():
+        items = list(by_process.values())
+        if not items:
+            continue
+        rows = _span([i['min_rows'] for i in items] + [i['max_rows'] for i in items])
+        if all(i["median_rows"] <= 1 for i in items):  # most samples are one unit: the samples are the units
+            view[order] = f"{rows} rows per sample"
+            continue
+        text = (f"{_span([i['samples'] for i in items])} samples{per}; "
+                f"{rows} rows each")
+        if all("counted" in i for i in items):
+            text += f"; on average {_span([i['counted'] for i in items], _two_digits)} counted units per sample"
+        view[order] = text
+    return view
 
 
 def _pct(part: int, whole: int) -> float | None:
@@ -876,11 +960,16 @@ def _table_size(table) -> tuple[int, list]:
 
 def _fitted(item: dict, whole: dict) -> dict:
     """The result within `RESULT_CHARS`: its largest tables first are named in `left_out`, with their size, instead of
-    shown. The whole-table summaries, the reading and the key values always stay: nothing is left out in silence."""
+    shown. The whole-table summaries, the reading and the key values always stay: nothing is left out in silence. The
+    limit grows by the length of the signals sentence of a control chart (correction of 11 December 2026: limits follow
+    content), so a chart keeps the tables it kept before that sentence existed."""
+    from src.agent.tools.spc_tools import signals_length
+
     tables, left = dict(item.get("tables") or {}), []
+    limit = RESULT_CHARS + signals_length(item.get("found") or "")
     def size():
         return len(json.dumps({**item, "tables": tables, "left_out": left}, ensure_ascii=False, default=str))
-    while tables and size() > RESULT_CHARS:
+    while tables and size() > limit:
         name = max(tables, key=lambda key: len(json.dumps(tables[key], ensure_ascii=False, default=str)))
         rows, columns = _table_size(tables.pop(name))
         total = (whole.get(name) or {}).get("rows_total", rows)
@@ -1032,6 +1121,9 @@ class Chain:
     measure_results: dict[str, baseline.ResultRef] = field(default_factory=dict)
     measure_baseline: dict | None = None
     order_columns: tuple[str, ...] = ()
+    # for the confirmed order column and each period column, for each process (None without processes): the samples
+    # its values make of the rows with a value of the measure (`sample_sizes`)
+    samples: dict = field(default_factory=dict)
     # the states Analyze starts with: the criteria the confirmed Define makes impossible are already a limit
     analyze_states: list[str | None] = field(default_factory=lambda: [None] * len(CRITERIA["Analyze"]))
     causes: list[str] = field(default_factory=list)  # the «possible cause» columns of the sheet
@@ -1128,6 +1220,15 @@ class Chain:
             if self.measure_baseline is not None:
                 extras["measure_baseline"] = self.measure_baseline
             return replace(self.confirmed, view={**self.confirmed.view, **extras})
+        order = self.confirmed.view.get("time_order")
+        kind = _measure_kind(self)
+        wanted = ((self.current == STABILITY_CRITERION and _fitting_chart(self) == "p_chart")
+                  or (self.current == CRITERIA["Measure"].index("2. Distribution") and kind == "yes_no"))
+        if wanted and isinstance(order, dict) and self.samples:
+            # with a reference period, its samples only, and no note
+            order = {**order, "samples_by_period": samples_view(self),
+                     **({} if "reference_period" in order else {"note": SAMPLES_NOTE})}
+            return replace(self.confirmed, view={**self.confirmed.view, "time_order": order})
         return self.confirmed
 
     def chat_define(self) -> ConfirmedDefine:
@@ -1480,6 +1581,35 @@ def _chart_on(capability: str, arguments: dict, column: str) -> bool:
     return any(arguments.get(name) == column for name in TIME_CHARTS.get(capability, ()))
 
 
+def _run_boxes(chain, kind: str) -> list[dict]:
+    """Measure 2 with a confirmed time order column: how the values of the measure move along it, for each process
+    (a line chart whose X is the confirmed order or a period column made from it). For a measure of good and bad units
+    the chart draws a share for each X value, so its X must gather more than one row in most of its values: the
+    timing of each unit draws no share."""
+    if chain.confirmed.order_mode != "column":
+        return []
+    measure, event, boxes = chain.confirmed.measure, chain.confirmed.event, []
+    for process in _processes(chain):
+        def fits(cap, args, process=process):
+            x = args.get("x_col")
+            if cap != "line_chart" or x not in chain.confirmed.order_columns:
+                return False
+            if kind != "yes_no":
+                return _on(chain, process, [args.get("y_col")], [args.get("group_col")])
+            return (_on(chain, process, [args.get("label_col")], [args.get("group_col")])
+                    and str(args.get("counted_label")) == str(event) and _gathers(chain, x, process))
+        refs = [entry["ref"] for entry, args, _ in _entries(chain, ("line_chart",)) if fits("line_chart", args)]
+        boxes.append(_box(f"how the values of `{measure}` move along the confirmed time order{_where(chain, process)}",
+                          refs, _refusal(chain, fits)))
+    return boxes
+
+
+def _gathers(chain, column: str, process) -> bool:
+    """Most values of `column` hold more than one row of the measure of `process` (its median rows per value)."""
+    sizes = (chain.samples.get(column) or {}).get(process)
+    return bool(sizes) and sizes["median_rows"] > 1
+
+
 def step_boxes(chain, phase: str, index: int) -> list[dict]:
     """The boxes of a step of Measure or Analyze. A step the confirmed Define rules out is closed by the application
     and never judged; a step with no box (the synthesis) imposes nothing."""
@@ -1493,7 +1623,7 @@ def step_boxes(chain, phase: str, index: int) -> list[dict]:
         facts = (view.get("facts_computed_by_python") or {}).get("whole_file") or {}
         if kind == "yes_no" and facts.get("share_pct") is not None:
             return [_box(f"the overall share of the value that counts of `{measure}`, with the number of units",
-                         [FACTS_REF])]
+                         [FACTS_REF]), *_run_boxes(chain, kind)]
         for process in processes:
             refs = [entry["ref"] for entry, args, columns in _entries(chain, LOCATION_TOOLS)
                     if _on(chain, process, _values(args, columns), (args.get("group_col"), args.get("group_col_2")))]
@@ -1502,7 +1632,7 @@ def step_boxes(chain, phase: str, index: int) -> list[dict]:
                 refs = [entry["ref"] for entry, args, _ in _entries(chain, ("histogram_chart",))
                         if _on(chain, process, [args.get("column")], [args.get("group_col")])]
                 boxes.append(_box(f"the shape of the distribution of `{measure}`{_where(chain, process)}", refs))
-        return boxes
+        return boxes + _run_boxes(chain, kind)
     if phase == "Measure" and index == 2:
         fitting = _fitting_chart(chain)
         for process in processes:
@@ -1605,7 +1735,9 @@ def step_budget(chain, phase: str, index: int) -> int:
         return 0
     boxes = step_boxes(chain, phase, index)
     divided = (phase == "Measure" and index in (1, 2, 3)) or (phase == "Analyze" and index == SHAPE_CRITERION)
-    needed = len(boxes) // len(_processes(chain)) if divided else len(boxes)
+    # the overall share of a measure of good and bad units is one box for all the processes (the counts of Python)
+    shared = sum(1 for box in boxes if box["refs"] == [FACTS_REF])
+    needed = shared + (len(boxes) - shared) // len(_processes(chain)) if divided else len(boxes)
     return max(1, needed) + SPARE_REQUESTS
 
 
@@ -2201,6 +2333,7 @@ def proposal_problems(chain, page, calls) -> list[str]:
              for index, call in enumerate(calls, 1)]
     if confirmed.internal_columns():
         named = confirmed.expanded(confirmed.from_title(named))[0]
+    named = confirmed.confirmed_facts(named)  # the facts the person confirmed in Define, as in the chat's gates
     try:
         plan, arguments, _ = calls_to_plan(named, chain.tool_ids)
     except ValueError as exc:
@@ -2253,16 +2386,20 @@ def required(chain, page, model, ports, heading) -> None:
         chain.refused(chain.because or (SILENT if silent else "no result"))
 
 
-def start(project, data, *, revision=None, period_columns=(), streams=None):
+def start(project, data, *, revision=None, period_columns=(), streams=None, default_period=False):
     """The chain of Measure and Analyze on the confirmed sheet. `streams`: {value of the parallel-process column: the
-    column of the measure Python added for it at the confirmation}."""
+    column of the measure Python added for it at the confirmation}. `default_period`: the menu of the reference period
+    was offered and left empty, so Python uses the day (correction of 11 December 2026): the sheet keeps the person's
+    empty choice, the roles receive the day as the reference period with that source."""
     sheet, streams = project["sheet"], dict(streams or {})
+    if default_period:
+        sheet = replace(sheet, period="date")
     said = list(dict.fromkeys(s for s in [*project.get("answers", []), project.get("note", "")]
                              if s and s != project["first"]))
     person = {"question": project["first"], "said": said}
     states = [None] * len(CRITERIA["Measure"])
     states[0] = data_state(sheet, data)
-    order_columns = tuple(column for column in (sheet.order_col, *period_columns) if column)
+    order_columns = tuple(dict.fromkeys(column for column in (sheet.order_col, *period_columns) if column))
     ordered = bool(order_columns or sheet.row_order)
     if not ordered:
         states[CRITERIA["Measure"].index("3. Stability")] = NO_ORDER_STATE
@@ -2270,20 +2407,27 @@ def start(project, data, *, revision=None, period_columns=(), streams=None):
         states[CRITERIA["Measure"].index("4. Capability")] = NO_REQUIREMENT_STATE
     facts = python_facts(sheet, data, streams)
     view = define(sheet, project["first"], project.get("project_question"), streams=streams, facts=facts,
-                  periods=period_columns, data=data)
+                  periods=period_columns, data=data, default_period=default_period)
     revision = revision or dataset_fingerprint(data, project.get("name") or "dataset")
     confirmed = ConfirmedDefine(revision, view, sheet.measure_col, sheet.specs or (None, None),
                                 sheet.reference_value, json_safe(sheet.event),
                                 order_mode="column" if order_columns else "row_order" if sheet.row_order else "none",
                                 order_columns=order_columns, stream_col=sheet.stream_col if streams else None,
-                                streams=tuple(json_safe(streams).items()), desired=sheet.desired is not None)
+                                streams=tuple(json_safe(streams).items()), desired=sheet.desired is not None,
+                                subgroups=tuple(sheet.role_columns("subgroup")))
     x_roles = {name: {"role": column.role, "modifiable": column.modifiable,
                       **({"reading": column.reading} if column.reading else {})}
                for name, column in sheet.columns.items() if column.role in ("cause", "part_of_measure", "defect_type")}
     causes = [name for name in sheet.role_columns("cause") if name in data.columns]
     groups = [name for name in causes if sheet.columns[name].reading == "groups"
               and pd.api.types.is_numeric_dtype(data[name]) and not pd.api.types.is_bool_dtype(data[name])]
+    # with a reference period (PIANO_PERIODO_DI_RIFERIMENTO), the samples of that period only
+    reference = (view.get("time_order") or {}).get("reference_period") if isinstance(view.get("time_order"), dict) else None
+    sampled = (reference["column"],) if reference else order_columns
+    samples = sample_sizes(data, sheet.measure_col, sampled, dict(confirmed.streams),
+                           confirmed.event if sheet.measure_type == "yes_no" else None) if order_columns else {}
     chain = Chain(person, confirmed, x_roles, [], states, order_columns=order_columns, causes=causes, groups=groups,
+                  samples=samples,
                   analyze_states=analyze_start(sheet, data, causes, ordered, streams),
                   conditions=conditions(sheet, data), grouped=grouped_conditions(sheet, data, causes, streams),
                   ordered=ordered)
@@ -2626,6 +2770,22 @@ def facts_text(chain) -> str:
                                                  n=entry["rows_with_a_value"], value=entry["value_that_counts"],
                                                  pct=entry["share_pct"], empty=entry["empty"]))
     return "\n\n".join(parts)
+
+
+def period_text(chain) -> str:
+    """Correction of 11 December 2026: the menu of the reference period left empty in Define, so Python used the day
+    (`time_order` with its source): one fixed line saying so and why, when the register holds a control chart of the
+    share (p chart) or one was asked for and refused. A fact, written by Python; English: the page translates it.
+    Empty with a period chosen by the person, without a menu, or without a p chart."""
+    from src.agent.dmaic_auto import texts as T
+
+    order = chain.confirmed.view.get("time_order")
+    reference = order.get("reference_period") if isinstance(order, dict) else None
+    if not isinstance(reference, dict) or reference.get("source") != PERIOD_SOURCES[True]:
+        return ""
+    charted = any((entry.get("source") or {}).get("capability") == "p_chart" for entry in chain.results)
+    asked = any(item.get("capability") == "p_chart" for item in chain.refusals)
+    return T.PERIOD_DEFAULT if charted or asked else ""
 
 
 def hypothesis_text(chain) -> str:

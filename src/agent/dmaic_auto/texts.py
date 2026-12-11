@@ -553,6 +553,9 @@ INTERVIEW_FILL = (
     "were produced or measured, when the person says it or the columns make it clear; `order_quote` holds the person's "
     "words on it, or is empty. `order_rows`: true only when the person says that the rows are already in time order. "
     "Leave them empty when the order is not known.\n"
+    "- `period` with `period_quote`: for a yes/no measure with a date `order_col`, the unit of time in which the person "
+    "follows the results, when they say it: `date` (day), `week_start` (week) or `month_start` (month); `period_quote` "
+    "holds their words. Empty when they do not say it: the person chooses it in the box.\n"
     "- `reliability` with `reliability_quote`. `not_verified` is the usual value: the person says nothing about how "
     "the measure is taken, does not know, says that it was never checked, or the data simply come from a system; then "
     "leave `reliability_quote` empty or copy those words. An assumption of reliability alone remains `not_verified`. "
@@ -585,6 +588,9 @@ INTERVIEW_FILL = (
     "- the person blames the new glue and no column records the glue: `cause_text` holds their words and `cause_col` "
     "is empty;\n"
     "- the rows are sorted by customer name: no `order_col`;\n"
+    "- the share of rejected parts is in the weekly quality report: `period` is `week_start`, with those words; the "
+    "scrap is reviewed at the end of each month: `month_start`; nothing is said on how often the results are looked at: "
+    "no `period`;\n"
     "- the person asks why too many invoices are paid late, and the file has a 0/1 column `late`: `measure_col` is "
     "`late`, `desired_value` is `0`;\n"
     "- the file has `filled_at`, the moment each bottle was weighed, and `filler` with several fillers working at the "
@@ -642,7 +648,8 @@ CHOICE = {"measure_col": "Measure", "event": "Value that counts", "measure_type"
           "no_defect": "Value that means no defect", "stream_col": "Column of the processes running side by side",
           "cause_col": "Column that records your explanation", "comparison_col": "Column of your comparison",
           "pair_before": "Column before (the same element measured again)", "pair_after": "Column after",
-          "order_col": "Time order", "desired": "Desired value"}
+          "order_col": "Time order", "desired": "Desired value",
+          "period": "Reference period of the charts over time (optional)"}
 OPTION = {True: "Yes", False: "No", "lower": "Lower is better", "higher": "Higher is better",
           "toward": "Toward a value",
           "mean": "Mean", "median": "Median", "unsaid": "Not said", "variability": "Variability",
@@ -671,7 +678,9 @@ NOT_READ = {  # correction 2 of file 15: what the interview read in the model's 
     "reliability": "Reliability of the measure", "cause_text": "Your explanation",
     "cause_col": "Column that records your explanation", "solution": "Proposed solution",
     "change": "Change during the period of the data", "long_pairs": "Before and after on different rows",
-    "inadequate_part": "Measure inadequate for a part", "desired": "Desired value"}
+    "inadequate_part": "Measure inadequate for a part", "desired": "Desired value", "period": "Reference period"}
+# PIANO_PERIODO_DI_RIFERIMENTO: the units of the box's menu of the reference period (`worklist.PERIOD_PARTS`)
+PERIOD_UNIT = {"date": "Day", "week_start": "Week", "month_start": "Month"}
 
 PAGE = {
     "define_original": "Original question",
@@ -704,6 +713,7 @@ PAGE = {
     "note": "Free note: anything else you want to add",
     "roles": "Check below what I understood and the role of each column, then press «Confirm columns».",
     "added": "I added to your table the columns {cols}, computed from `{order}`.",
+    "added.one": "I added to your table the column {cols}, computed from `{order}`.",
     "numbered": "I added to your table the column `{col}`, which numbers the subgroups of `{source}` in time order.",
     "stopped": "You stopped the assessment before the work started: no calculation was made. To start again from the "
                "interview, press «Reset assessment».",
@@ -787,6 +797,20 @@ PAGE = {
     "no_value": "No value",
     "all_rows": "No column: all the rows form a process",
     "shared": "In the time order column `{col}`, {k} rows of {n} share their value with another row.",
+    # PIANO_PERIODO_DI_RIFERIMENTO: the menu of the reference period, its options with the samples Python counted
+    # (`conductor.sample_sizes`) and the line of the theory (the content of `conductor.SAMPLES_NOTE`)
+    "no_period": "Not indicated: the day",
+    # correction of 11 December 2026: under the menu, always while it is shown, what an empty menu means
+    "period.default": "If you do not indicate a period, the control charts will use the day.",
+    "period.option": "{unit}: {samples} samples, {rows} rows each, on average {counted} rows with the value that counts "
+                     "per sample",
+    "period.option.streams": "{unit}: {samples} samples for each value of `{stream}`, {rows} rows each, on average "
+                             "{counted} rows with the value that counts per sample",
+    "period.option.no_event": "{unit}: {samples} samples, {rows} rows each",
+    "period.option.streams.no_event": "{unit}: {samples} samples for each value of `{stream}`, {rows} rows each",
+    "period.note": "The chart of a share puts a point for each period: a period fits when it gives about 20-25 samples "
+                   "or more, to estimate the limits, and samples large enough that most of them contain rows with the "
+                   "value that counts, so that each sample can show a change.",
     # the line before «Confirm columns» when the work would stop (screen.stop_line): where, then a sentence per reason
     "stops.define": "If you confirm now, the work stops in Define, before any calculation.",
     "stops.measure": "If you confirm now, the work stops in Measure, after the data profile.",
@@ -831,6 +855,8 @@ LIMITS = {  # the comparisons with the confirmed limits or target, signs compute
     "target<": "below the target of {limit} ({value} < {limit})",
     "target=": "equal to the target of {limit}",
 }
+# correction of 11 December 2026: the menu of the reference period left empty in Define, so Python used the day
+PERIOD_DEFAULT = "The period was not indicated in Define: the control charts were made by day."
 RELIABILITY = {  # the reliability of the measure as confirmed in Define (PIANO_ACCORTEZZE.md, step D)
     "not_verified": "Reliability of the measure `{col}`: not verified. Nobody confirmed in Define that the measure can be "
                     "trusted, so every result rests on a measure whose reliability is unknown.",

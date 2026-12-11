@@ -21,7 +21,7 @@ from src.agent.data_context import prompt_profile
 from src.agent.dmaic_auto import texts as T
 from src.agent.dmaic_auto.sheet import (DIRECTIONS, MAGNITUDES, MEASURE_TYPES, RELIABILITY, ROLES, STATUSES, TOPICS,
                                         WRITTEN, Answer, Column, Context, Sheet, named, person_words)
-from src.agent.dmaic_auto.worklist import MAX_GROUPS, is_count
+from src.agent.dmaic_auto.worklist import MAX_GROUPS, PERIOD_PARTS, is_count
 from src.agent.llm_factory import invoke_structured
 from src.agent.manual_results import written_numbers
 from src.agent.scope_guard import message_language
@@ -116,6 +116,9 @@ class Filled(BaseModel):
     project_question: str | None = None
     order_rows: bool = False  # PIANO_COLLOQUIO_CONFERME §1: «the rows are already in time order»
     desired_value: str = ""  # the requirement of a measure by categories: the value the person wants
+    # PIANO_PERIODO_DI_RIFERIMENTO: the unit of time the person said, with their words; kept only with them
+    period: Literal["", *PERIOD_PARTS] = ""
+    period_quote: str = ""
 
 
 @dataclass
@@ -319,6 +322,10 @@ def _not_lost(kept, previous):
         carried["spec_columns"] = previous.spec_columns
     if not kept.order_col and not kept.row_order and (previous.order_col or previous.row_order):
         carried.update(order_col=previous.order_col, row_order=previous.row_order)
+    # the reference period goes with its order column and its measure: another of either leaves it empty
+    order = carried.get("order_col", kept.order_col)
+    if not kept.period and previous.period and order == previous.order_col and kept.measure_col == previous.measure_col:
+        carried.update(period=previous.period)
     if not kept.stream_col and previous.stream_col and previous.stream_col != kept.measure_col:
         carried.update(stream_col=previous.stream_col, stream_reason=previous.stream_reason)
     return replace(kept, **carried)
@@ -403,6 +410,7 @@ def not_read(f: Filled, sheet: Sheet) -> dict[str, str]:
                "comparison": joined(f.comparison_col, f.worse_group, f.other_group) if f.comparison_col.strip()
                and not sheet.comparison_col else "",
                "order_col": f.order_col if not sheet.order_col else "",
+               "period": f.period if f.period and not sheet.period else "",
                "desired": f.desired_value if sheet.desired is None else "",
                "stream_col": f.stream_col if not sheet.stream_col else "",
                "no_defect": f.no_defect_value if sheet.no_defect is None else "",
@@ -496,6 +504,13 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
         log.append(f"order column {order!r} is the measure: no order")
         order = None
     row_order = bool(f.order_rows) and not order
+    # PIANO_PERIODO_DI_RIFERIMENTO: a unit of time of a date order column, for a measure of good and bad units, only
+    # with the person's words; otherwise the box's menu starts empty
+    period_words = said("period quote", f.period_quote) if f.period else ""
+    period = (f.period if f.period and period_words and order and kind(data[order]) == "date"
+              and (kind_of == "yes_no" or desired is not None) else None)
+    if f.period and period is None:
+        log.append(f"period {f.period!r} not read: no words of the person, no date order column or no yes/no measure")
     reliability = f.reliability if f.reliability != "not_verified" and said("reliability quote",
                                                                             f.reliability_quote) else "not_verified"
     if reliability != f.reliability:
@@ -591,9 +606,11 @@ def checked(f: Filled, language: str, messages: tuple[str, ...], data: pd.DataFr
                                                                                    f.inadequate_part),
                  change=change, stream_col=stream, stream_reason=f.stream_reason.strip() if stream else "",
                  project_question=(f.project_question or "").strip(), row_order=row_order, desired=desired,
+                 period=period,
                  words={k: v for k, v in (("measure", measure_quote if measure else ""),
                                           ("requirement", requirement_words),
-                                          ("order", order_words if order or row_order else "")) if v})
+                                          ("order", order_words if order or row_order else ""),
+                                          ("period", period_words if period else "")) if v})
 
 
 def locked(sheet: Sheet) -> set[str]:

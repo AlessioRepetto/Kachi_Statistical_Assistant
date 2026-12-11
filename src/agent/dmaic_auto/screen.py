@@ -15,7 +15,7 @@ from src.agent.dmaic_auto import interview as I
 from src.agent.dmaic_auto.delivery import limits_text
 from src.agent.dmaic_auto import texts as T
 from src.agent.dmaic_auto.sheet import RELIABILITY, SIDES, WRITTEN, Answer, Context, Sheet, named
-from src.agent.dmaic_auto.worklist import MAX_GROUPS, define_missing, is_count, stop_reason
+from src.agent.dmaic_auto.worklist import MAX_GROUPS, PERIOD_PARTS, define_missing, is_count, stop_reason
 
 KEY = "dmaic_auto"
 NO_READING = "—"  # a cell without reading: Streamlit would show an empty select as the English «None»
@@ -80,7 +80,7 @@ def page_texts() -> list[str]:
             *T.HEADER.values(), *T.CHOICE.values(), *T.OPTION.values(), *T.ROLE_REASON.values(), T.LINES["target"],
             T.LINES["target.none"], *T.KEEP.values(), *T.WRITE.values(), *T.NOT_READ.values(),
             *(T.WHAT[f"spec_{k}"] for k in ("lower", "upper", "from")),  # the box's limits (06 §3.1)
-            *T.PAGE_MENU.values()]
+            *T.PAGE_MENU.values(), *T.PERIOD_UNIT.values()]
 
 
 def _wrapped(text: str) -> str:
@@ -232,6 +232,71 @@ def yes_no(project, data, column) -> bool:
     return distinct == 2 or (distinct == 1 and column == sheet.measure_col and sheet.measure_type == "yes_no")
 
 
+def period_parts(project, data) -> tuple[str, ...]:
+    """PIANO_PERIODO_DI_RIFERIMENTO: the units of the menu of the reference period, those a date order column allows
+    (`worklist.PERIOD_PARTS`), only for a measure of good and bad units (two values, or by categories with a desired
+    value: the application measures it as a share); otherwise none, and the box shows no menu."""
+    choices = project["draft"]["choices"]
+    order, measure = choices.get("order_col"), choices["measure_col"]
+    if not measure or order in (None, ROW_ORDER) or order not in data.columns or I.kind(data[order]) != "date":
+        return ()
+    shares = yes_no(project, data, measure) or (categorical(project, data, measure) and choices.get("desired") is not None)
+    return PERIOD_PARTS if shares else ()
+
+
+def period_samples(project, data) -> dict:
+    """The samples each unit of the menu makes, per process when the box names them (`conductor.sample_sizes` on the
+    periods of the order column and on the rows of the measure of each process; nothing added to the table): plain
+    counts, nothing chosen. With the value that counts known, also the average rows with it per sample."""
+    from src.agent.dmaic_auto.conductor import sample_sizes
+    from src.data.dates import _part_values
+
+    parts, choices = period_parts(project, data), project["draft"]["choices"]
+    if not parts:
+        return {}
+    measure, order, stream = choices["measure_col"], choices["order_col"], choices.get("stream_col")
+    desired, event = choices.get("desired"), choices.get("event")
+    values = data[measure]
+    if desired is not None:  # the value that counts is any other value than the desired one
+        frame, event = pd.DataFrame({"measure": (values != desired).astype(int).where(values.notna())}), 1
+    else:
+        frame = pd.DataFrame({"measure": values})
+    streams = {}
+    if stream and stream in data.columns and stream not in (measure, order):
+        for k, value in enumerate(sorted(data[stream].dropna().unique(), key=str)):
+            streams[value.item() if hasattr(value, "item") else value] = name = f"process {k}"
+            frame[name] = frame["measure"].where(data[stream] == value)
+    for part in parts:
+        frame[part] = _part_values(data[order], part)
+    return sample_sizes(frame, "measure", parts, streams, event)
+
+
+def period_menu(state) -> tuple:
+    """The box's menu of the reference period: empty (not indicated: Python uses the day at the confirmation) or a
+    unit, each shown with the samples it gives, as ranges over the processes."""
+    from src.agent.dmaic_auto.conductor import _span, _two_digits
+
+    project, data = state[KEY], state["data"]
+    parts, samples = period_parts(project, data), period_samples(project, data)
+    stream = project["draft"]["choices"].get("stream_col")
+    names = {"": say(state, T.PAGE["no_period"])}
+    for part in parts:
+        items = list((samples.get(part) or {}).values())
+        unit = say(state, T.PERIOD_UNIT[part])
+        if not items:
+            names[part] = unit
+            continue
+        counted = all("counted" in i for i in items)
+        key = "period.option" + (".streams" if len(items) > 1 or samples[part].keys() != {None} else "") + (
+            "" if counted else ".no_event")
+        names[part] = say(state, T.PAGE[key], unit=unit, stream=stream or "",
+                          samples=_span([i["samples"] for i in items]),
+                          rows=_span([i["min_rows"] for i in items] + [i["max_rows"] for i in items]),
+                          counted=_span([i["counted"] for i in items], _two_digits) if counted else "")
+    current = project["draft"]["choices"].get("period")
+    return "select", "period", say(state, T.CHOICE["period"]), ["", *parts], names, current if current in parts else ""
+
+
 def defect_column(project) -> str | None:
     """The defect type column the «no defect» value belongs to: the interview's, or the first in the table."""
     roles, sheet = project["draft"]["roles"], project["sheet"]
@@ -290,6 +355,7 @@ def draft_sheet(state) -> Sheet:
               "spec_columns": interview.spec_columns if specs and specs == interview.specs else (None, None),
               "stream_col": choices["stream_col"],
               "order_col": None if order == ROW_ORDER else order, "row_order": order == ROW_ORDER,
+              "period": choices.get("period") if choices.get("period") in period_parts(project, data) else None,
               "desired": desired}
     final = I.confirm_roles(replace(interview, **chosen, columns=dict(project["draft"]["roles"])), {})
     context = interview.context or positional(project)
@@ -301,7 +367,7 @@ CORRECTED = ("effect", "population", "project_question", "measure_col", "event",
              "magnitude", "target", "comparison_col", "worse_group", "other_group", "reference_value", "expected_side",
              "specs", "order_col", "stream_col", "reliability", "cause_text", "cause_col", "solution", "long_pairs",
              "inadequate_part", "change", "no_defect", "pairs", "row_order",
-             "desired")  # the fields of the sheet the box can change
+             "desired", "period")  # the fields of the sheet the box can change
 
 
 def corrections(interview: Sheet, final: Sheet) -> tuple[tuple[str, str, str], ...]:
@@ -370,6 +436,7 @@ def choose(state, values: dict) -> bool:
     old, line = choices["measure_col"], stop_line(state)
     compared, paired = choices.get("comparison_col"), [choices.get(k) for k in PAIRS]
     ordered, streamed = choices.get("order_col"), choices.get("stream_col")
+    period = choices.get("period")
     values = {k: (v or "").strip() if k in WRITE or k == "project_question" else v for k, v in values.items()
               if k in T.CHOICE or k in KEPT or k in WRITE or k == "project_question"}
     cleared_text = any(k in WRITE and choices.get(k) and not v for k, v in values.items())
@@ -406,7 +473,17 @@ def choose(state, values: dict) -> bool:
         choices["event"] = None
     if not new or not is_count(data[new]):
         choices["measure_type"] = "numeric"
-    return (cleared_text or new != old or choices.get("comparison_col") != compared or stop_line(state) != line
+    # PIANO_PERIODO_DI_RIFERIMENTO: another order column or another measure empties the reference period, unless the
+    # person chose a period in the same change; a period the menu does not offer is emptied too
+    sent = (values.get("period") or None) if "period" in values else period
+    if (choices.get("order_col") != ordered or new != old) and sent == period:
+        choices["period"] = None
+    if choices.get("period") not in period_parts(project, data):
+        choices["period"] = None
+    redrawn = choices.get("period") != sent  # Python changed it: the page draws the menu again
+    if redrawn:
+        project["draft"]["period_epoch"] = project["draft"].get("period_epoch", 0) + 1
+    return (redrawn or cleared_text or new != old or choices.get("comparison_col") != compared or stop_line(state) != line
             or choices.get("order_col") != ordered or choices.get("stream_col") != streamed)
 
 
@@ -421,12 +498,15 @@ def carry_over(state, old, proposed):
     if primary:
         choose(state, primary)
     if project["draft"]["choices"]["measure_col"] != old["choices"]["measure_col"]:
-        changed = {key: value for key, value in changed.items() if key not in MEASURE_FIELDS}
+        changed = {key: value for key, value in changed.items() if key not in (*MEASURE_FIELDS, "period")}
     if project["draft"]["choices"]["comparison_col"] != old["choices"]["comparison_col"]:
         changed.pop("worse_group", None)
         changed.pop("other_group", None)
+    period = {"period": changed.pop("period")} if "period" in changed else {}
     if changed:
         choose(state, changed)
+    if period:  # after the order and the measure, which would empty it: the person chose it for them
+        choose(state, period)
     fixed, roles = _fixed(project), project["draft"]["roles"]
     for name, column in old["roles"].items():
         suggested = proposed["roles"].get(name)
@@ -482,7 +562,8 @@ def box(state, *, anchors=False) -> list[tuple]:
         text = proposed.get(name)
         if not text:
             return []
-        shown = say(state, T.OPTION[text]) if name in ("direction", "magnitude", "reliability") else text
+        shown = (say(state, T.OPTION[text]) if name in ("direction", "magnitude", "reliability")
+                 else say(state, T.PERIOD_UNIT[text]) if name == "period" and text in T.PERIOD_UNIT else text)
         return [line("not_read", label=say(state, T.NOT_READ[name]), text=shown)]
 
     def from_words(item: str) -> list[tuple]:
@@ -541,6 +622,11 @@ def box(state, *, anchors=False) -> list[tuple]:
     if current not in (None, ROW_ORDER) and current in data.columns and (k := I.shared(data[current])):
         out.append(line("shared", col=current, k=k, n=int(data[current].notna().sum())))
     out += from_words("order")
+    # the reference period: only for a measure of good and bad units with a date order column (optional)
+    if period_parts(project, data):
+        out += [*unread("period"), period_menu(state)]
+        out += from_words("period") if choices.get("period") and choices.get("period") == s.period else []
+        out += [line("period.default"), line("period.note")]  # what an empty menu means, always while it is shown
     # 4. the processes running side by side: none means a single process
     stream = choices["stream_col"]
     out += [*unread("stream_col"), _select(state, "stream_col", ["", *project["columns"]], True, T.PAGE["all_rows"])]

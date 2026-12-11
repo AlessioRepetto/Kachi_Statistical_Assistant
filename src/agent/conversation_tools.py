@@ -108,12 +108,13 @@ def parameter_schema(spec) -> dict[str, Any]:
     return schema
 
 
-def capability_tool(capability) -> dict[str, Any]:
+def capability_tool(capability, *, summary: bool = True) -> dict[str, Any]:
     """Describe one registered calculation with explicit propose/execute intent.
 
     Arguments remain untrusted and pass every registry gate before execution.
     A proposal performs no calculation. Dataset/table objects are supplied locally,
     never by the model. The return contains only validated results or precise issues.
+    `summary` False leaves out the summary table parameter (the control charts of the Statistical Assessment).
     """
     properties = {spec.name: parameter_schema(spec) for spec in capability.parameters}
     if "alternative" in properties and (meaning := alternative_description(capability.id)):
@@ -121,7 +122,7 @@ def capability_tool(capability) -> dict[str, Any]:
     if CAPABILITY_OPERATION[capability.id] in PROJECTION_OPERATIONS:
         properties["columns"] = {"type": "array", "items": {"type": "string"}, "maxItems": 12,
                                  "description": "Only explicitly chosen columns; omit for the whole dataset."}
-    if capability.id in summary_table.TOOLS:
+    if summary and capability.id in summary_table.TOOLS:
         properties[summary_table.FIELD] = json.loads(json.dumps(summary_table.SCHEMA))
     properties["_execute"] = {"type": "boolean", "description":
                              "true only for a calculation requested by the user; false to propose a plan without running it."}

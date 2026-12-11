@@ -21,7 +21,7 @@ from src.agent.dmaic_auto import interview as I
 from src.agent.dmaic_auto import texts as T
 from src.agent.dmaic_auto.run import PARTIAL_ENDINGS
 from src.agent.dmaic_auto.screen import (KEPT, KEY, PAIRS, ROW_ORDER, carry_over, check, conversation, draft_sheet,
-                                         figure, say, translate_fixed)
+                                         figure, period_parts, say, translate_fixed)
 from src.agent.dmaic_auto.sheet import Column
 from src.agent.counted_label import levels
 from src.agent.dmaic_auto.worklist import PERIOD_PARTS, _day_column, define_missing, stop_reason
@@ -183,15 +183,26 @@ def submit(state, drawn: str, answers: list[str], note: str, model) -> None:
     state["agent_messages"].append({"role": "assistant", "content": say(state, T.PAGE["roles"])})
 
 
+def _period_names(sheet, data) -> dict[str, str]:
+    """The period columns of the confirmed date order, by unit: only the reference period (PIANO_PERIODO_DI_RIFERIMENTO:
+    the one the person chose in the box, or the day when the menu was left empty), otherwise the three; a day of an
+    order without a clock is the order itself."""
+    order = sheet.order_col
+    if not order or order not in data.columns or not pd.api.types.is_datetime64_any_dtype(data[order]):
+        return {}
+    return {p: order if p == "date" and _day_column(data, order) == order else f"{order}_{p}"
+            for p in ((sheet.period,) if sheet.period else PARTS)}
+
+
 def _period_columns(state, sheet, data, missing, lines):
     order = sheet.order_col
     if order and not missing and pd.api.types.is_datetime64_any_dtype(data[order]):
-        parts = [p for p in PARTS if f"{order}_{p}" not in data.columns
-                 and (p != "date" or _day_column(data, order) != order)]
+        parts = [p for p, name in _period_names(sheet, data).items() if name not in data.columns]
         if parts:
             data, _, _ = prepare_dataset_with_report(data, clean_names=False, convert_types=False,
                                                      date_columns=[order], date_parts=parts)
-            lines.append(say(state, T.PAGE["added"], cols=", ".join(f"`{order}_{p}`" for p in parts), order=order))
+            lines.append(say(state, T.PAGE["added" if len(parts) > 1 else "added.one"],
+                             cols=", ".join(f"`{order}_{p}`" for p in parts), order=order))
     return data
 
 
@@ -261,8 +272,15 @@ def confirm(state, drawn: str, model=None, ports=None) -> None:
         sheet = draft_sheet(state)
         missing = define_missing(sheet, data)
         stopping = missing or stop_reason(sheet, data)
-        data = _period_columns(state, sheet, data, missing, lines)
-        periods = tuple(column for column in data.columns if column not in state["data"].columns)
+        # correction of 11 December 2026: the menu of the reference period shown and left empty, Python uses the day,
+        # exactly as if the person had chosen it; the sheet keeps the empty choice, the roles read the source
+        default_period = not sheet.period and bool(period_parts(project, data))
+        used = replace(sheet, period="date") if default_period else sheet
+        data = _period_columns(state, used, data, missing, lines)
+        # the period columns of the confirmed order in the table, also those an earlier project made (a new project
+        # after «Reset assessment» runs on the table that holds them): not only the columns added now
+        periods = tuple(name for name in _period_names(used, data).values()
+                        if name in data.columns and (used.period or name != used.order_col))
         if stopping:
             data = _start_stopped(state, sheet, data, lines)
         else:
@@ -280,7 +298,7 @@ def confirm(state, drawn: str, model=None, ports=None) -> None:
     state["agent_messages"] += [{"role": "assistant", "content": line} for line in lines]
     if not stopping:
         chain = project["chain"] = conductor.start(project, data, revision=revision, period_columns=periods,
-                                                   streams=streams)
+                                                   streams=streams, default_period=default_period)
         opening = " ".join([chain.person["question"], *chain.person["said"]])
         conductor.chat(chain, state, opening, model, ports, say(state, T.PAGE["assessment_message"]), opening=True)
 
@@ -362,6 +380,8 @@ def step(state, model, ports=None) -> None:
     chain.finish_measure(state)
     if facts := conductor.facts_text(chain):  # PIANO_COLLOQUIO_CONFERME §3: the counts Python computed at the confirmation
         parts.append(_translated(state, model, facts))
+    if period := conductor.period_text(chain):  # the period left empty in Define: the control charts made by day
+        parts.append(_translated(state, model, period))
     # PIANO_ACCORTEZZE.md, step D: the comparisons with the limits and the reliability of the measure, from the register
     # and the confirmed Define, written by Python; the synthesis does not repeat them
     if limits := conductor.limits_text(chain):

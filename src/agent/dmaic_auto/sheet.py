@@ -115,6 +115,10 @@ class Sheet:
     # are already in time order» (`row_order`) or none; the desired value is the requirement of a measure by
     # categories, from which Python derives the value that counts (the other) and the direction («lower»)
     row_order: bool = False
+    # PIANO_PERIODO_DI_RIFERIMENTO: the reference period of the charts over time of a share, chosen by the person in the
+    # box (`date`, `week_start`, `month_start` of the order column), or None: not indicated (with the menu shown, Python
+    # uses the day at the confirmation, `conductor.start(default_period=True)`; the sheet keeps the person's choice)
+    period: str | None = None
     desired: object = None
     desired_of: str | None = None  # the person's column, when Python measures «different from the desired value»
     # the person's words each proposal of the top of the box comes from (measure, requirement, order), when found:
