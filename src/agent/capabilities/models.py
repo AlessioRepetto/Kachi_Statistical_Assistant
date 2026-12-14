@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from src.agent.capabilities.common import (
     ALPHA,
     GROUP_FIGURE_COLUMNS,
@@ -10,6 +12,8 @@ from src.agent.capabilities.common import (
     RESIDUAL_FIGURE_TABLES,
 )
 from src.agent.checks_models import (
+    logistic_regression_checks,
+    logistic_selection_checks,
     multiple_regression_checks,
     multiple_regression_selection_checks,
     one_way_anova_checks,
@@ -17,7 +21,15 @@ from src.agent.checks_models import (
     two_way_anova_checks,
 )
 from src.agent.contracts import Capability, DatasetContract, ParameterSpec, ResultContract
+from src.agent.capabilities.comparisons import EVENT_PARAMETERS
 from src.agent.tools import correlation_matrix_tool
+from src.agent.tools.logistic_tools import (
+    MODEL_METRICS,
+    MODEL_TABLE_COLUMNS,
+    SELECTION_TABLE_COLUMNS,
+    logistic_regression_selection_tool,
+    logistic_regression_tool,
+)
 from src.agent.tools.model_tools import (
     multiple_linear_regression_tool,
     one_way_anova_tool,
@@ -33,10 +45,18 @@ from src.agent.tools.selection_tools import (
     multiple_regression_selection_tool,
 )
 from src.agent.validation import correlation_checks
+from src.stats.logistic import MODEL_COLUMN_LIMIT
 
 
 COEFFICIENT_COLUMNS = ("term", "coefficient", "std_error", "t_value", "p_value", "ci_low", "ci_high")
 REGRESSION_METRICS = ("n", "r_squared", "adj_r_squared", "rmse", "mae", "alpha", "y_col", "x_cols")
+LOGISTIC_PARAMETERS = (
+    replace(EVENT_PARAMETERS[0], name="y_col", description="Binary response column with exactly 2 observed values."),
+    replace(EVENT_PARAMETERS[1], level_of="y_col"),
+)
+LOGISTIC_RESULT_METRICS = ("y_col", "success_value", "x_cols", "alpha", *MODEL_METRICS)
+LOGISTIC_MODEL_P_COLUMNS = {"coefficients": ("p_value",), "columns": ("p_value",)}
+LOGISTIC_METRIC_RANGES = {"llr_p_value": (0, 1), "mcfadden_r2": (0, 1)}
 
 
 MODEL_CAPABILITIES: tuple[Capability, ...] = (
@@ -232,7 +252,8 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
             "Each model uses the rows complete for its own columns; a column left out may still have an effect (these "
             "data do not show that it has none), "
             "and columns that matter only together can stay out.",
-            "A response with two values is fitted as a linear regression on 0/1 (no logistic regression).",
+            "For a response with two values (yes/no, 0/1, an event) use logistic_regression_selection: a linear "
+            "regression on 0/1 is not a method for a binary response.",
             "It does not demonstrate causality; the residuals of the final model must be read.",
         ),
         parameters=(ParameterSpec("y_col", "numeric_column", min_valid=5, description="Numeric response variable.",
@@ -257,5 +278,64 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
             nullable_metrics=("rows_left_out", *FINAL_METRICS)),
         parameter_checks=multiple_regression_selection_checks,
         executor=multiple_regression_selection_tool,
+    ),
+    Capability(
+        id="logistic_regression",
+        name="Logistic regression",
+        category="statistics",
+        purpose="Model the odds of a chosen binary event as a function of specified numeric or categorical predictors.",
+        dataset_required=True,
+        supported_request_examples=("Model the odds of a rejected part using pressure and shift.",
+                                    "Does account age relate to the chance of renewal after adjusting for plan?"),
+        unsupported_request_examples=("Model a numeric cycle time.", "Fit an interaction for an outcome with 3 classes."),
+        limitations=("Use linear regression for a numeric response. The user must specify which observed value "
+                     "is the event. Ask if it is unclear and keep the original value type.",
+                     "Uses complete rows and fits main effects.",
+                     "Separation, insufficient cases and VIF at least 5 are refused. Categories use reference encoding.",
+                     "Odds ratios describe conditional odds. Inference assumes independent rows and linear effects "
+                     "of numeric predictors on the log odds. The model describes associations."),
+        parameters=(*LOGISTIC_PARAMETERS,
+                    ParameterSpec("x_cols", "column_list", min_items=1, max_items=MODEL_COLUMN_LIMIT,
+                                  description="Numeric or categorical predictors, distinct from the binary response.",
+                                  question="Which columns should be predictors?"), ALPHA),
+        dataset_contract=DatasetContract(min_rows=3),
+        result_contract=ResultContract(
+            LOGISTIC_RESULT_METRICS, ("coefficients", "columns", "vif", "event_shares"), ("encoding",),
+            ranges=LOGISTIC_METRIC_RANGES, table_columns=MODEL_TABLE_COLUMNS, p_value_columns=LOGISTIC_MODEL_P_COLUMNS),
+        parameter_checks=logistic_regression_checks,
+        executor=logistic_regression_tool,
+    ),
+    Capability(
+        id="logistic_regression_selection",
+        name="Logistic regression with selection of the columns",
+        category="statistics",
+        purpose="Select predictors of a chosen binary event by forward likelihood-ratio tests and report each candidate.",
+        dataset_required=True,
+        supported_request_examples=("Which candidate conditions are associated with the odds of a rejected part?",
+                                    "Among the possible predictors, which jointly explain whether a shipment arrives on time?"),
+        unsupported_request_examples=("Select predictors for a numeric yield.",),
+        limitations=("For a numeric response use multiple_regression_selection. The user must specify which observed "
+                     "value is the event. Ask if it is unclear and keep the original value type.",
+                     "At each forward step the lowest likelihood-ratio p-value must be below alpha divided by the number "
+                     "of candidates and every VIF must stay below 5.",
+                     "Both fits in a likelihood-ratio comparison use the same complete rows. Models may use different rows across steps.",
+                     "Uses the registered logistic regression with at most 10 columns per model. The selection is exploratory."),
+        parameters=(*LOGISTIC_PARAMETERS,
+                    ParameterSpec("x_cols", "column_list", min_items=2, max_items=30,
+                                  description="Candidate numeric or categorical columns, distinct from the binary response.",
+                                  question="Which columns are the candidates?"),
+                    ParameterSpec("group_cols", "column_list", required=False, nullable=True, min_items=1,
+                                  description="Numeric candidates to read as categories.",
+                                  question="Which numeric candidates should be read by groups?"), ALPHA),
+        dataset_contract=DatasetContract(min_rows=3),
+        result_contract=ResultContract(
+            (*LOGISTIC_RESULT_METRICS, "group_cols", "method", "test", "threshold", "vif_limit", "n_candidates",
+             "selected_columns", "n_selected", "column_limit", "column_limit_reached", "rows_in_table"),
+            ("candidates",), ("steps", "not_tested", *MODEL_TABLE_COLUMNS), ranges=LOGISTIC_METRIC_RANGES,
+            table_columns={**SELECTION_TABLE_COLUMNS, **MODEL_TABLE_COLUMNS}, nullable_metrics=MODEL_METRICS,
+            p_value_columns={**LOGISTIC_MODEL_P_COLUMNS, "candidates": ("p_value_alone", "p_value_in_model"),
+                             "steps": ("p_value",)}, nullable_p_columns=True),
+        parameter_checks=logistic_selection_checks,
+        executor=logistic_regression_selection_tool,
     ),
 )

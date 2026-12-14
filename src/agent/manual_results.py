@@ -52,7 +52,7 @@ def _p_chart(meta: dict) -> tuple[str, dict] | None:
 
 
 # (module, title) of a manual report entry -> capability and arguments from its metadata, or None.
-# Not mapped, so never verifiable: Graphical Analysis, Hypothesis Tests and ANOVA (no columns in the metadata),
+# Not mapped, so never verifiable: Graphical Analysis, earlier Hypothesis Tests and ANOVA (no columns in the metadata),
 # Xbar-R and C charts (the page records no confirmation of rational subgroups or constant opportunity),
 # Cause & Effect Matrix and FMEA (tables outside the structured-input store), DOE (no response or factors).
 MANUAL_MAP: dict[tuple[str, str], Callable[[dict], tuple[str, dict] | None]] = {
@@ -66,6 +66,13 @@ MANUAL_MAP: dict[tuple[str, str], Callable[[dict], tuple[str, dict] | None]] = {
     ("Regression", "Multiple linear regression with selection of the columns"): lambda meta: (
         "multiple_regression_selection", {"y_col": meta.get("y_col"), "x_cols": meta.get("x_cols"),
                                           "group_cols": meta.get("group_cols"), "alpha": meta.get("alpha")}),
+    ("Hypothesis Tests", "Chi-square test of independence"): lambda meta: (
+        "chi_square_test_dataset", {name: meta.get(name) for name in ("row_col", "col_col", "alpha")}),
+    ("Regression", "Logistic regression"): lambda meta: (
+        "logistic_regression", {name: meta.get(name) for name in ("y_col", "success_value", "x_cols", "alpha")}),
+    ("Regression", "Logistic regression with selection of the columns"): lambda meta: (
+        "logistic_regression_selection", {name: meta.get(name) for name in
+                                          ("y_col", "success_value", "x_cols", "group_cols", "alpha")}),
     ("Quality Tools", "Pareto analysis"): lambda meta: (
         "pareto_analysis", {"category_col": meta.get("category_col"), "count_col": meta.get("count_col")}),
     ("Control Charts", "I-MR chart"): _imr,

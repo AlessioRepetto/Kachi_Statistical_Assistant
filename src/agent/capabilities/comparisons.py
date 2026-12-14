@@ -9,6 +9,7 @@ from src.agent.capabilities.common import (
     PAIRED_FIGURE_METRICS,
 )
 from src.agent.checks_hypothesis import (
+    chi_square_dataset_checks,
     one_proportion_counts_checks,
     one_proportion_dataset_checks,
     paired_checks,
@@ -18,6 +19,7 @@ from src.agent.checks_hypothesis import (
 )
 from src.agent.contracts import Capability, DatasetContract, ParameterSpec, ResultContract
 from src.agent.tools.hypothesis_tools import (
+    chi_square_test_dataset_tool,
     mann_whitney_test_tool,
     one_proportion_test_counts_tool,
     one_proportion_test_dataset_tool,
@@ -75,6 +77,36 @@ EVENT_PARAMETERS = (
 
 
 COMPARISON_CAPABILITIES: tuple[Capability, ...] = (
+    Capability(
+        id="chi_square_test_dataset",
+        name="Chi-square test of independence",
+        category="hypothesis_test",
+        purpose="Test association between two categorical columns from the dataset using their cross table of counts and shares.",
+        dataset_required=True,
+        supported_request_examples=("Is product family associated with the inspection result?",
+                                    "Does the complaint rate differ among suppliers?"),
+        unsupported_request_examples=("Does a numeric measurement have the same variance across shifts?",),
+        limitations=("Independent observations, 2 to 30 observed levels per column. Numeric binary codes are accepted.",
+                     "For a numeric response compared across groups use a t-test or ANOVA. For a comparison of event "
+                     "rates between 2 specified groups, a two-proportion test can test a direction.",
+                     "Uses complete rows without Yates correction. Sparse expected counts weaken the approximation.",
+                     "Association only. For specified predictors of a binary outcome use logistic_regression."),
+        parameters=(ParameterSpec("row_col", "column", description="Categorical column for the table rows.",
+                                  question="Which column defines the table rows?"),
+                    ParameterSpec("col_col", "column", description="Different categorical column for the table columns.",
+                                  question="Which column defines the table columns?"), ALPHA),
+        dataset_contract=DatasetContract(min_rows=2),
+        result_contract=ResultContract(
+            ("chi2", "dof", "p_value", "cramers_v", "n", "rows_excluded_missing", "min_expected",
+             "share_cells_expected_below_5", "decision"), ("observed", "expected", "residuals", "column_shares"),
+            ranges={"p_value": (0, 1), "cramers_v": (0, 1), "share_cells_expected_below_5": (0, 1)},
+            table_columns={"observed": ("row_level", "col_level", "count"),
+                           "expected": ("row_level", "col_level", "count"),
+                           "residuals": ("row_level", "col_level", "adjusted_residual"),
+                           "column_shares": ("row_level", "col_level", "share")}),
+        parameter_checks=chi_square_dataset_checks,
+        executor=chi_square_test_dataset_tool,
+    ),
     Capability(
         id="two_sample_ttest",
         name="T-test for two independent groups",
@@ -253,7 +285,8 @@ COMPARISON_CAPABILITIES: tuple[Capability, ...] = (
         category="hypothesis_test",
         purpose=("Compare the proportion of a chosen event between two groups of a dataset column. The event is any "
                  "value of any column (a 0/1 flag or a category) and the two groups are any two levels of the group "
-                 "column, also when it has more (e.g. two of three suppliers): one call per pair."),
+                 "column, also when it has more (e.g. two of three suppliers). To compare the rate among all the "
+                 "levels of a column use chi_square_test_dataset."),
         dataset_required=True,
         supported_request_examples=("Does the share of 'KO' differ between shift 1 and shift 2?",),
         unsupported_request_examples=("Line A: 10 out of 100; line B: 20 out of 100 (counts without a dataset).",),

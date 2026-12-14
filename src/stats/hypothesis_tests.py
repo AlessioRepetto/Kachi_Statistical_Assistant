@@ -283,6 +283,62 @@ def two_proportion_test(successes_a: int, nobs_a: int, successes_b: int, nobs_b:
     }
 
 
+def chi_square_category(series: pd.Series) -> bool:
+    """Categorical values, booleans and numeric binary codes can define contingency table levels."""
+    dtype = series.dtype
+    if pd.api.types.is_datetime64_any_dtype(dtype) or pd.api.types.is_timedelta64_dtype(dtype):
+        return False
+    if pd.api.types.is_numeric_dtype(dtype) and not pd.api.types.is_bool_dtype(dtype):
+        return series.replace([np.inf, -np.inf], np.nan).nunique() <= 2
+    return True
+
+
+def chi_square_counts(data: pd.DataFrame, row_col: str, col_col: str, max_levels: int = 30) -> pd.DataFrame:
+    if row_col == col_col:
+        raise ValueError("Choose a different column for each axis of the table.")
+    for column in (row_col, col_col):
+        if not chi_square_category(data[column]):
+            raise ValueError(f"Column `{column}` must be categorical, boolean or a numeric binary code.")
+    pairs = data[[row_col, col_col]].replace([np.inf, -np.inf], np.nan).dropna()
+    labels = pairs.astype(str)
+    for column in (row_col, col_col):
+        levels = pairs[column].nunique()
+        if not 2 <= levels <= max_levels:
+            raise ValueError(f"Column `{column}` must have 2 to {max_levels} observed levels on complete rows (found {levels}).")
+        if labels[column].nunique() != levels:
+            raise ValueError(f"Levels of `{column}` become indistinguishable as text.")
+    return pd.crosstab(labels[row_col], labels[col_col])
+
+
+def chi_square_test(data: pd.DataFrame, row_col: str, col_col: str, alpha: float = 0.05) -> dict:
+    observed = chi_square_counts(data, row_col, col_col)
+    values = observed.to_numpy()
+    n = int(values.sum())
+    statistic, p_value, dof, expected = stats.chi2_contingency(values, correction=False)
+    row_share = values.sum(axis=1, keepdims=True) / n
+    col_share = values.sum(axis=0, keepdims=True) / n
+    residuals = (values - expected) / np.sqrt(expected * (1 - row_share) * (1 - col_share))
+    shares = values / values.sum(axis=0, keepdims=True)
+    min_expected = float(expected.min())
+    below_5 = float((expected < 5).mean())
+    cramers_v = math.sqrt(statistic / (n * (min(values.shape) - 1)))
+    # A perfectly associated table can round slightly above the mathematical bound.
+    if 1.0 < cramers_v <= 1.0 + 8 * math.ulp(1.0):
+        cramers_v = 1.0
+    metrics = {"chi2": float(statistic), "dof": int(dof), "p_value": float(p_value),
+               "cramers_v": cramers_v, "n": n,
+               "rows_excluded_missing": len(data) - n, "min_expected": min_expected,
+               "share_cells_expected_below_5": below_5,
+               "decision": "Reject independence" if p_value < alpha else "Do not reject independence"}
+    tables = {
+        name: [{"row_level": row, "col_level": col, value_name: matrix[i, j].item()}
+               for i, row in enumerate(observed.index) for j, col in enumerate(observed.columns)]
+        for name, value_name, matrix in (("observed", "count", values), ("expected", "count", expected),
+                                         ("residuals", "adjusted_residual", residuals), ("column_shares", "share", shares))
+    }
+    return {"metrics": metrics, "tables": tables, "sparse": min_expected < 1 or below_5 > 0.20}
+
+
 def result_to_dataframe(result: dict) -> pd.DataFrame:
     """Convert a flat result dictionary to a two-column dataframe for display."""
     return pd.DataFrame([{"metric": key, "value": value} for key, value in result.items()])

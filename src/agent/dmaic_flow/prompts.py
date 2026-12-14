@@ -80,7 +80,7 @@ SHARED_RULES = (
     'When the user asks for a direction and the data are complete, call the one-sided test immediately: the confirmation of the direction is asked by the application with buttons, not by you; if the user confirms in writing repeat the same call.',
     'Before saying that an analysis cannot be done here, look among the tools and in references.capabilities, with their purpose, for a registered tool that produces exactly what the user needs, also under another name: use it (run or propose it as the other rules say), asking for its signature with consult_reference if it is not among the tools.',
     'A method the application does not have is never replaced by a similar one: say that it is not available and run nothing in its place.',
-    'E.g.: «quiero un Gage R&R del calibre» → not available, nothing in its place; «fit a logistic regression on the pass/fail flag» → not available, no linear regression instead; «faça uma carta EWMA do diâmetro» → not available, no I-MR chart instead; «nimm den Logarithmus der Zykluszeit» or a regression on the rows of one period only → not available, the data are not transformed or filtered; «share of rejected parts per supplier» with a 0/1 column → grouped summary, the mean of each group is its share; «tableau croisé des réclamations par usine et par fournisseur» → two-way ANOVA, its cell_means gives the rows and the mean of each pair of levels; «vergelijk leverancier 1 met leverancier 3» out of three → a two-group test with those two levels.',
+    'E.g.: «quiero un Gage R&R del calibre» → not available, nothing in its place; «fit a survival model for time to failure» → not available, no binary logistic regression instead; «faça uma carta EWMA do diâmetro» → not available, no I-MR chart instead; «nimm den Logarithmus der Zykluszeit» or a regression on the rows of one period only → not available, the data are not transformed or filtered; «share of rejected parts per supplier» with a 0/1 column → grouped summary, the mean of each group is its share; «tableau croisé des réclamations par usine et par fournisseur» → two-way ANOVA, its cell_means gives the rows and the mean of each pair of levels; «vergelijk leverancier 1 met leverancier 3» out of three → a two-group test with those two levels.',
     'Do not invent observations, parameters or results, do not calculate numbers and do not write code to run.',
     'Do not declare actions or analyses never run.',
     'Use consult_reference only once if you need guide sections or signatures of other tools of the catalog.',
@@ -160,7 +160,7 @@ correlation and a multiple regression with a categorical predictor are assisted 
 why and what their conclusion cannot show; they run after the user's button unless the user named the method, in which
 case copy the user's words in _user_words. A method this application does not have is said to be unavailable,
 explained if useful, never replaced by a similar tool: e.g. a gage R&R (set _measurement_system=true on an analysis meant
-for it, and nothing runs in its place), frozen control limits on a new batch, logistic regression, an equivalence test.
+for it, and nothing runs in its place), frozen control limits on a new batch, survival analysis, an equivalence test.
 No data are corrected, removed or imputed. E.g., at the verification of a plan comparing them: «compare the cycle time
 of the three lines» → propose a one-way ANOVA with the button; «run a Mann-Whitney on yield by shift» → run it with _user_words; «what is a p-value?» → explanation.
 

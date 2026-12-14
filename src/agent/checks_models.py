@@ -9,12 +9,44 @@ from patsy import dmatrix
 
 from src.agent.checks_basic import converted_pairs, error, result
 from src.agent.schemas import Issue, IssueCode, ValidationResult
+from src.stats.logistic import LogisticFitError, check_binary_outcome, fit_logistic, prepare_logistic_data
 from src.stats.regression import prepare_multiple_regression_data
 
 
 MAX_LEVELS = 30
 MAX_CATEGORY_LEVELS = 20
 MAX_ENCODED_PREDICTORS = 30
+
+
+def logistic_regression_checks(data: pd.DataFrame, arguments: dict[str, Any]) -> ValidationResult:
+    y, names, event, alpha = (arguments[key] for key in ("y_col", "x_cols", "success_value", "alpha"))
+    if y in names:
+        return result([error(IssueCode.INVALID_PARAMETER, "x_cols", "The response Y cannot also be a predictor.")])
+    try:
+        prepared = prepare_logistic_data(data, y, names, event)
+        fit_logistic(prepared, alpha)
+    except LogisticFitError as exc:
+        return result([error(IssueCode.NOT_ESTIMABLE, "x_cols", str(exc), columns=list(exc.columns),
+                             blocked_by_vif=list(exc.blocked_by_vif))])
+    return result()
+
+
+def logistic_selection_checks(data: pd.DataFrame, arguments: dict[str, Any]) -> ValidationResult:
+    from src.agent.tools.logistic_tools import selection_refusal
+
+    y, names, event = (arguments[key] for key in ("y_col", "x_cols", "success_value"))
+    if y in names:
+        return result([error(IssueCode.INVALID_PARAMETER, "x_cols", "The response Y cannot also be a candidate.")])
+    outside = [column for column in arguments.get("group_cols") or [] if column not in names]
+    if outside:
+        written = ", ".join(f"`{column}`" for column in outside)
+        return result([error(IssueCode.INVALID_PARAMETER, "group_cols", f"Columns to read by groups must be candidates: {written}.")])
+    try:
+        check_binary_outcome(data[y], event)
+    except LogisticFitError as exc:
+        return result([error(IssueCode.NOT_ESTIMABLE, "y_col", str(exc))])
+    reason = selection_refusal(data, arguments)
+    return result([error(IssueCode.NOT_ESTIMABLE, "x_cols", reason)] if reason else [])
 
 
 def _anova_frame(data: pd.DataFrame, y_col: str, factors: list[str]) -> pd.DataFrame:

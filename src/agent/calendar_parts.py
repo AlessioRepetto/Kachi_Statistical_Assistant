@@ -35,6 +35,7 @@ ROLES: dict[str, dict[str, str]] = {
     "two_sample_ttest": {"group_col": GROUP},
     "mann_whitney_test": {"group_col": GROUP},
     "two_proportion_test_dataset": {"group_col": GROUP},
+    "chi_square_test_dataset": {"row_col": GROUP, "col_col": GROUP},
     "one_way_anova": {"group_col": GROUP},
     "two_way_anova": {"factor_a": GROUP, "factor_b": GROUP},
     "pareto_analysis": {"category_col": GROUP},
@@ -49,6 +50,7 @@ ROLES: dict[str, dict[str, str]] = {
     "p_chart": {"order_col": CHART_ORDER},
     "c_chart": {"order_col": CHART_ORDER},
     "multiple_regression_selection": {"group_cols": GROUP},
+    "logistic_regression_selection": {"group_cols": GROUP},
 }
 # Column parameters read as measured values (numbers, outcomes, counts): a calendar part there is a number, not a group.
 VALUES: dict[str, tuple[str, ...]] = {
@@ -60,6 +62,7 @@ VALUES: dict[str, tuple[str, ...]] = {
     "one_way_anova": ("response_col",), "two_way_anova": ("response_col",), "correlation_matrix": ("columns",),
     "simple_linear_regression": ("y_col", "x_col"), "multiple_linear_regression": ("y_col", "x_cols"),
     "multiple_regression_selection": ("y_col", "x_cols"),
+    "logistic_regression": ("y_col", "x_cols"), "logistic_regression_selection": ("y_col", "x_cols"),
     "pareto_analysis": ("count_col", "label_col"), "imr_chart": ("value_col",), "xbar_r_chart": ("value_col",),
     "p_chart": ("defective_col", "sample_size_col"), "c_chart": ("count_col", "label_col"),
     "normal_capability": ("value_col",),

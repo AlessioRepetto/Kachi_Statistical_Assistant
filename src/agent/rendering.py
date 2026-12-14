@@ -64,6 +64,12 @@ def _regression(n: dict[str, Any]) -> dict[str, Any]:
     return figures
 
 
+def _logistic(n: dict[str, Any]) -> dict[str, Any]:
+    if not n.get("event_shares"):
+        return {}
+    return {"event_shares": model_plots.plot_logistic_event_shares(pd.DataFrame(n["event_shares"]), n["x_col"])}
+
+
 def _imr(n: dict[str, Any]) -> dict[str, Any]:
     chart_i, chart_mr = quality_plots.plot_imr_chart(n["result"])
     return {"i_chart": chart_i, "mr_chart": chart_mr}
@@ -107,6 +113,10 @@ RENDERERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "simple_linear_regression": _regression,
     "multiple_linear_regression": _regression,
     "multiple_regression_selection": lambda n: _regression(n) if n.get("result") else {},
+    "chi_square_test_dataset": lambda n: {"column_shares": stats_plots.plot_chi_square_shares(
+        pd.DataFrame(n["column_shares"]), n["row_col"], n["col_col"])},
+    "logistic_regression": _logistic,
+    "logistic_regression_selection": _logistic,
     "pareto_analysis": lambda n: {"pareto_chart": quality_plots.plot_pareto_chart(n["table"])},
     "imr_chart": _imr,
     "xbar_r_chart": _xbar,

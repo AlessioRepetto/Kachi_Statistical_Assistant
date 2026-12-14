@@ -7,6 +7,14 @@ import plotly.graph_objects as go
 from scipy import stats
 
 
+def plot_chi_square_shares(shares: pd.DataFrame, row_col: str, col_col: str):
+    figure = px.bar(shares, x="col_level", y="share", color="row_level", barmode="stack",
+                    labels={"row_level": row_col, "col_level": col_col, "share": "Observed share"})
+    figure.update_xaxes(type="category")
+    figure.update_yaxes(tickformat=".0%", range=[0, 1])
+    return figure
+
+
 def _clean_numeric(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna().astype(float)
 

@@ -48,7 +48,7 @@ ALLOWED = frozenset({"ALLOW_DESCRIPTIVE", "ALLOW_CONDITIONAL", "ALLOW_SUPPORTED"
 CONFIRMATIONS = {"rows_are_pairs": "pairing", "rational_subgroups_confirmed": "rational_subgroups",
                  "constant_opportunity_confirmed": "constant_exposure"}
 ASK_CODES = frozenset({IssueCode.MISSING_PARAMETER, IssueCode.CONFIRMATION_REQUIRED})
-GROUP_COLUMNS = ("value_col", "response_col", "outcome_col", "group_col", "factor_a", "factor_b")
+GROUP_COLUMNS = ("value_col", "response_col", "outcome_col", "group_col", "factor_a", "factor_b", "row_col", "col_col")
 COMPONENT_OF_STRUCTURE = {"pairing": "pairing", "rational_subgroups": "subgroups", "constant_exposure": "exposure",
                           "time_order": "order"}
 MEASURED_COLUMNS = ("value_col", "count_col", "defective_col", "sample_size_col", "label_col")
@@ -575,9 +575,10 @@ def _admit(state: ProjectState, proposal: Proposal, message: str, data: pd.DataF
                    "equal_var")
     if capability.id == "two_way_anova":
         _interaction_gate(resolved, data, said)
-    if entry.role == "regression" and not said and data[resolved["y_col"]].nunique(dropna=True) == 2:
-        raise _deny("binary_response", "Logistic regression is not available here: a linear model does not replace it "
-                                       "unless the user asks for that model.", "y_col")
+    linear_response = any(spec.name == "y_col" and spec.kind == "numeric_column" for spec in capability.parameters)
+    if entry.role == "regression" and linear_response and not said and data[resolved["y_col"]].nunique(dropna=True) == 2:
+        raise _deny("binary_response", "Choose logistic regression for the binary response unless the user explicitly asks "
+                                       "for a linear model.", "y_col")
     limits += _approximation_gate(entry, resolved, data, proposal.exploratory and said)
     if entry.role == "doe_analysis" and guide_snapshot is not None:
         execution = _guided_doe_gate(state, resolved, guide_snapshot, doe_source, revision)

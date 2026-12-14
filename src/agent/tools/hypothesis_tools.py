@@ -10,6 +10,7 @@ from src.agent.tools.common import json_safe
 from src.agent.tools.figure_reading import GROUP_NULLS, group_box_reading, nulls, paired_figure_reading, with_reading
 from src.agent.validation import numeric_values
 from src.stats.hypothesis_tests import (
+    chi_square_test,
     interpret_test_result,
     mann_whitney_test,
     one_proportion_test,
@@ -18,6 +19,42 @@ from src.stats.hypothesis_tests import (
     two_sample_ttest,
     wilcoxon_test,
 )
+
+
+def chi_square_test_dataset_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentToolResult:
+    """
+    Test independence between 2 categorical columns of the current dataset using Pearson's chi-square test.
+
+    Supply distinct row and column variables with 2 to 30 levels each and independent rows. The test
+    uses complete cases without Yates correction, including for 2 by 2 tables. Sparse expected counts
+    can make the approximation unreliable. It returns counts, adjusted residuals, column shares and
+    Cramér's V for an association, and does not compare the variance of a numeric outcome.
+    """
+    row, col, alpha = arguments["row_col"], arguments["col_col"], arguments["alpha"]
+    output = chi_square_test(data, row, col, alpha)
+    metrics, tables = output["metrics"], output["tables"]
+    sparse = (f"The chi-square approximation may be unreliable: minimum expected count {metrics['min_expected']:.4g}; "
+              f"{metrics['share_cells_expected_below_5']:.2%} of expected counts are below 5.")
+    reading = (f"Pearson's chi-square test of independence for `{row}` and `{col}` used {metrics['n']} rows "
+               f"({metrics['rows_excluded_missing']} excluded), without Yates correction. "
+               f"χ²({metrics['dof']}) = {metrics['chi2']:.6g}, p = {metrics['p_value']:.6g}, "
+               f"Cramér's V = {metrics['cramers_v']:.6g}. {metrics['decision']} at alpha {alpha:g}. "
+               "The result concerns association and does not establish a cause.")
+    if output["sparse"]:
+        reading += " " + sparse
+    largest = sorted(tables["residuals"], key=lambda cell: -abs(cell["adjusted_residual"]))[:3]
+    shares = {(cell["row_level"], cell["col_level"]): cell["share"] for cell in tables["column_shares"]}
+    cells = []
+    for cell in largest:
+        row_level, col_level = cell["row_level"], cell["col_level"]
+        cells.append(f"{row_level!r} in {col_level!r}: {cell['adjusted_residual']:+.4g} "
+                     f"({shares[row_level, col_level]:.2%} of {col_level!r})")
+    reading += " Largest adjusted residuals and observed shares: " + ", ".join(cells) + "."
+    return AgentToolResult(
+        capability_id="chi_square_test_dataset", key_metrics=metrics, tables_as_records=tables,
+        deterministic_interpretation=reading, warnings=[sparse] if output["sparse"] else [],
+        artifacts={"column_shares": tables["column_shares"], "row_col": row, "col_col": col},
+    )
 
 
 def _group_plot_frame(data: pd.DataFrame, arguments: dict[str, Any]) -> pd.DataFrame:

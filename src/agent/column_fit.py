@@ -13,13 +13,18 @@ from typing import Any
 
 import pandas as pd
 
-from src.agent.capability_registry import CAPABILITIES
+from src.agent.capability_registry import CAPABILITIES, get_capability
+from src.agent.checks_models import MAX_LEVELS
 from src.agent.word_edges import named
+from src.stats.hypothesis_tests import chi_square_category
+from src.stats.logistic import binary_levels
 
 LIMIT = 6
 MIN_NAMED = 2
+TYPED_ANALYSES = frozenset({"chi_square_test_dataset", "logistic_regression", "logistic_regression_selection"})
 # A tool that reads the same columns in the same roles as another, with a choice added: one analysis for `LIMIT`
-SAME_ANALYSIS = {"multiple_regression_selection": "multiple_linear_regression"}
+SAME_ANALYSIS = {"multiple_regression_selection": "multiple_linear_regression",
+                 "logistic_regression_selection": "logistic_regression"}
 
 
 def column_types(frame: Any) -> dict[str, str]:
@@ -56,11 +61,58 @@ def needs_exactly(cap, columns: list[str], types: dict[str, str]) -> bool:
     return rest == len(req_any)
 
 
-def exact_fits(message: str, types: dict[str, str]) -> list[str]:
+def exact_fits(message: str, types: dict[str, str], capabilities=CAPABILITIES) -> list[str]:
     """The tools that need exactly the columns named in the message, when they are at most `LIMIT`; otherwise none."""
     columns = named_columns(message, types)
     if len(columns) < MIN_NAMED:
         return []
-    fits = [cap.id for cap in CAPABILITIES if needs_exactly(cap, columns, types)]
+    fits = [cap.id for cap in capabilities if needs_exactly(cap, columns, types)]
     counted = [f for f in fits if SAME_ANALYSIS.get(f) not in fits]
     return fits if len(counted) <= LIMIT else []
+
+
+def _is_chi_axis(series: pd.Series) -> bool:
+    return chi_square_category(series) and 2 <= series.nunique() <= MAX_LEVELS
+
+
+def eligible_typed_analyses(data: Any) -> set[str]:
+    """Signatures with suitable kinds of inputs somewhere in the loaded data."""
+    if not isinstance(data, pd.DataFrame):
+        return set()
+    eligible = set()
+    axes = 0
+    for _, series in data.items():
+        if _is_chi_axis(series):
+            axes += 1
+            if axes == 2:
+                eligible.add("chi_square_test_dataset")
+                break
+    if len(data.columns) >= 2 and any(binary_levels(s) for _, s in data.items()):
+        eligible.add("logistic_regression")
+        if len(data.columns) >= 3:
+            eligible.add("logistic_regression_selection")
+    return eligible
+
+
+def typed_fits(message: str, types: dict[str, str], data: Any) -> list[str]:
+    """Offer the categorical and binary signatures when the named inputs could fill their roles.
+
+    A pair of categories can define a contingency table. A binary column may be
+    the response with the other named columns as predictors. Its role and event
+    are decisions for the model and the user, respectively.
+    """
+    if not isinstance(data, pd.DataFrame):
+        return []
+    columns = named_columns(message, types)
+    if len(columns) < MIN_NAMED:
+        return []
+    series = [s for col, s in data.items() if str(col) in columns]
+    fits = []
+    if len(series) == 2 and all(_is_chi_axis(s) for s in series):
+        fits.append("chi_square_test_dataset")
+    if any(binary_levels(s) for s in series):
+        for name in ("logistic_regression", "logistic_regression_selection"):
+            predictors = next(p for p in get_capability(name).parameters if p.name == "x_cols")
+            if predictors.min_items <= len(columns) - 1 <= predictors.max_items:
+                fits.append(name)
+    return fits

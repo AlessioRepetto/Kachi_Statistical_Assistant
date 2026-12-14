@@ -148,8 +148,8 @@ of the direction is asked by the application with buttons, not by you; if the us
 purpose, for a registered tool that produces exactly what the user needs, also under another name: use it (run or
 propose it as the other rules say), asking for its signature with consult_reference if it is not among the tools.
 A method the application does not have is never replaced by a similar one: say that it is not available and run
-nothing in its place. E.g.: «quiero un Gage R&R del calibre» → not available, nothing in its place; «fit a logistic
-regression on the pass/fail flag» → not available, no linear regression instead; «faça uma carta EWMA do diâmetro» →
+nothing in its place. E.g.: «quiero un Gage R&R del calibre» → not available, nothing in its place; «fit a survival
+model for time to failure» → not available, no binary logistic regression instead; «faça uma carta EWMA do diâmetro» →
 not available, no I-MR chart instead; «nimm den Logarithmus der Zykluszeit» or a regression on the rows of one period
 only → not available, the data are not transformed or filtered; «share of rejected parts per supplier» with a
 0/1 column → grouped summary, the mean of each group is its share; «tableau croisé des réclamations par usine et par
@@ -216,6 +216,14 @@ or the difference present in the results, otherwise say that the practical relev
 causality; capability without verified stability is a conditional estimate.
 """
 FINISH = FINISH_HEAD + FINISH_RULES
+# The closing of a conversation proposal: nothing has been run, so there is no outcome to explain. FINISH there made
+# the model describe results never calculated (9 of 18 replies, evaluation/chi_logistica_chat/confronti_20261211);
+# this text gave 0 of 18 on the same recorded inputs. The Statistical Assessment makes no proposals.
+PROPOSAL_FINISH = """The calls above are a proposal: nothing has been run and there are no results yet. Answer the user's question with a brief explanation of what the proposed analyses would compute and what they could show, in the user's language as the response language policy says; they run only if the user starts them with the buttons below.
+Do not request other tools, do not propose automatic substitutions, do not invent numbers or completions.
+The plan and its buttons will be added by the application: do not copy it in full.
+Write decimal numbers with the separator of the language of your reply: decimal point in English (0.05), decimal comma in the languages that use it (0,05).
+"""
 
 # Chart readings that state a consequence (decision of the user, 2026-10-22: a few short examples from different
 # analyses, sent only when a current or new result carries a chart reading, so other turns spend no tokens on them).
@@ -224,6 +232,7 @@ READING_CAPABILITIES = frozenset({
     "correlation_matrix", "normality_shapiro", "normality_anderson", "normal_capability", "two_sample_ttest",
     "mann_whitney_test", "one_way_anova", "paired_ttest", "wilcoxon_test", "two_way_anova", "fmea_rpn",
     "simple_linear_regression", "multiple_linear_regression", "multiple_regression_selection", "doe_linear_model",
+    "chi_square_test_dataset", "logistic_regression", "logistic_regression_selection",
     "imr_chart", "xbar_r_chart", "p_chart", "c_chart"})
 READING_CONSEQUENCES = (
     "Chart readings may state a consequence for the analysis: report it with its numbers, when presenting the result "
@@ -289,6 +298,7 @@ AGGREGATE_TABLES = frozenset({
     # the selection of the columns: the reading of every candidate, its steps, the columns refused at a step (phase 2
     # of the plan «registro e metodo»; one row per column or step, never an observation)
     "candidates", "steps", "not_tested",
+    "observed", "expected", "residuals", "column_shares", "columns", "encoding", "event_shares",
     # the count and the share of a label for each group: what a question on a share is answered with
     "label_counts"})
 PREVIEW_ROWS = 20
@@ -299,8 +309,10 @@ COMPACT_TABLES = frozenset({"histogram_bins", "residual_curve", "cell_means"})  
 ESSENTIAL_WARNINGS = {
     "stability_normality": (frozenset({"normal_capability"}), r"stabilit|normalit"),
     "causality": (frozenset({"correlation_matrix", "correlation_heatmap", "scatter_chart", "simple_linear_regression",
-                             "multiple_linear_regression", "multiple_regression_selection", "doe_linear_model"}),
+                             "multiple_linear_regression", "multiple_regression_selection", "doe_linear_model",
+                             "chi_square_test_dataset", "logistic_regression", "logistic_regression_selection"}),
                   r"causal"),
+    "sparse_expected_counts": (frozenset({"chi_square_test_dataset"}), r"approximation may be unreliable"),
     "large_sample": (frozenset({"normality_shapiro", "normality_anderson"}), r"5\.?000|molto grand"),
     "calendar_part": (None, re.escape(f"({calendar_parts.MARK})")),
     "exact_time_samples": (frozenset(calendar_parts.INSTANT_ROLES), re.escape(f"({calendar_parts.INSTANT_MARK})")),
@@ -1095,7 +1107,8 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
     given = list(assessment.tools) if assessment is not None else list(tools) if tools is not None else None
     visible = given if given is not None else select_tools(
         prompt, previous, kept=[item["capability_id"] for item in reversed(current)],
-        context="\n".join(item["content"] for item in session.messages[-4:]), column_types=column_types(data))
+        context="\n".join(item["content"] for item in session.messages[-4:]), column_types=column_types(data),
+        data=data)
     decision_names = {tool["function"]["name"] for tool in assessment.decisions} if assessment is not None else set()
     choose = "any" if assessment is not None else None  # §4.4: a turn of the assessment calculates or decides
     work = {"status": WorkflowStatus.SYSTEM_ERROR}
@@ -1533,7 +1546,8 @@ def run_conversation(prompt: str, data, model, *, session: ConversationSession,
         messages += [ToolMessage(content=DECISION_LATER if refused == "with_calculations" else
                                  DECISION_ONE if refused else DECISION_TAKEN, tool_call_id=item["id"])
                      for item in state.get("decisions") or []]
-        closing = (assessment.finish if assessment is not None else FINISH) if analytical else FACTS_REPLY
+        closing = ((assessment.finish if assessment is not None else PROPOSAL_FINISH if work.get("proposal")
+                    else FINISH) if analytical else FACTS_REPLY)
         if analytical and any(item["capability_id"] in READING_CAPABILITIES for item in work.get("evidence", [])):
             closing += "\n" + (READING_REMINDER if received.get("readings") else READING_CONSEQUENCES)
         new_facts = consistency.capability_facts(work.get("evidence", [])) if analytical else []

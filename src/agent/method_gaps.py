@@ -24,8 +24,6 @@ UNAVAILABLE_METHODS = (
     ("EWMA chart", r"\bewma\b", ""),
     ("survival analysis", r"\bsurvival\b|\bsopravvivenz|\bkaplan", ""),
     ("Weibull analysis", r"\bweibull\b", ""),
-    ("logistic regression", r"regression\w*\s+logistic|logistic\s+regression|\blogit\b", ""),
-    ("χ² test", r"\bchi[- ]?(?:quadr|squar)|χ\s?(?:2|²)", ""),
     ("Gage R&R / MSA study", r"\bgage\b|\br\s?&\s?r\b|\bmsa\b", ""),
     ("F-test on variances", r"(?<!partial )\bf[- ]test\b|\btest\s+f\b(?!\s+parzial)", ""),
     ("u chart", r"\bcarta\s+u\b|\bu[- ]chart\b", ""),

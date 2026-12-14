@@ -84,6 +84,13 @@ DIAGNOSTICS: dict[str, dict[str, tuple]] = {
         "available": (("confidence interval of the mean", METRIC, "ci_low"),
                       ("effect size (Cohen's d)", METRIC, "cohen_d")),
         "not_verified": ("normality of the variable (or sufficient sample size)", INDEPENDENCE)},
+    "chi_square_test_dataset": {
+        "available": (("observed and expected counts", TABLE, "observed"),
+                      ("adjusted standardized residuals", TABLE, "residuals"),
+                      ("share of expected counts below 5", METRIC, "share_cells_expected_below_5"),
+                      ("sparse expected counts", WARNING, "approximation may be unreliable"),
+                      ("observed shares", FIGURE, "column_shares")),
+        "not_verified": (INDEPENDENCE,)},
     "two_sample_ttest": {
         "available": (("confidence interval of the difference of the means", METRIC, "ci_low"),
                       ("Levene test on the equality of variances", METRIC, "levene_p_value"),
@@ -155,6 +162,18 @@ DIAGNOSTICS: dict[str, dict[str, tuple]] = {
                       ("VIF of the final model (warning if > 5)", TABLE, "vif"), *RESIDUAL_READING),
         "not_verified": (*REGRESSION_NOT_VERIFIED,
                          "that the provisional criterion of the application is the best choice for these data")},
+    "logistic_regression": {
+        "available": (("odds ratios with confidence intervals", TABLE, "coefficients"),
+                      ("likelihood-ratio tests by column", TABLE, "columns"),
+                      ("VIF of encoded terms", TABLE, "vif"),
+                      ("observed and predicted event shares", FIGURE, "event_shares")),
+        "not_verified": (INDEPENDENCE, "linearity of numeric effects on the log odds", "external validation")},
+    "logistic_regression_selection": {
+        "available": (("reading of every candidate", TABLE, "candidates"),
+                      ("forward likelihood-ratio comparisons", TABLE, "steps"),
+                      ("columns refused and the reason", TABLE, "not_tested"),
+                      ("VIF of encoded terms in the final model", TABLE, "vif")),
+        "not_verified": (INDEPENDENCE, "linearity of numeric effects on the log odds", "external validation")},
     "pareto_analysis": {
         "available": (("cumulative percentages and vital few", TABLE, "pareto"), ("Pareto chart", FIGURE, "pareto_chart")),
         "not_verified": ("root causes of the categories (the Pareto ranks, it does not explain)",)},

@@ -434,7 +434,16 @@ CRITERIA = {"Measure": ("1. The data", "2. Distribution", "3. Stability", "4. Ca
                         "4. Selection of the columns", "5. Synthesis")}
 LIMITS = {"Measure": 10, "Analyze": 12}  # the former exchanges per phase: now only the default before the first step
 SPARE_REQUESTS = 2  # requests of a step beyond the analyses it needs: one after a refusal, one for another way
-SELECTION = "multiple_regression_selection"  # the required step of Analyze (plan «registro e metodo», phase 3, point 7)
+LINEAR_SELECTION = "multiple_regression_selection"  # the required step of Analyze (plan «registro e metodo», phase 3)
+# a yes/no measure: the logistic selection instead (PIANO_CHI_QUADRO_E_LOGISTICA.md, phase 3: `fitting_selection`)
+LOGISTIC_SELECTION = "logistic_regression_selection"
+SELECTION_TOOLS = (LINEAR_SELECTION, LOGISTIC_SELECTION)
+SELECTION = LINEAR_SELECTION  # kept for older tests: the logic reads `fitting_selection`
+# Analyze 1 with a yes/no measure (phase 3, user decision): the tests for a numeric measure leave the menu and the
+# chi-square test of independence comes in, before the test of two proportions, which stays for a pair of groups
+NUMERIC_COMPARISONS = ("two_sample_ttest", "mann_whitney_test", "one_way_anova", "paired_ttest", "wilcoxon_test")
+CHI_SQUARE = "chi_square_test_dataset"
+TWO_PROPORTIONS = "two_proportion_test_dataset"
 # The selection of the columns is the fourth step of Analyze (PIANO_ACCORTEZZE.md, decision 2 of 9 December 2026): the
 # steps before it read every confirmed condition, and nothing is chosen from its result.
 DIFFERENCES_CRITERION = CRITERIA["Analyze"].index("1. Differences between groups")
@@ -465,9 +474,107 @@ CRITERION_TOOLS = {
          "normality_shapiro", "normality_anderson"),
         ("grouped_numeric_summary", "two_way_anova", "boxplot_chart", "bar_chart", "categorical_summary"),
         ("scatter_chart", "simple_linear_regression"),
-        (SELECTION,),
+        (LINEAR_SELECTION,),
         ()),
 }
+
+
+# The texts of the steps that read a yes/no measure with other analyses (PIANO_CHI_QUADRO_E_LOGISTICA.md, phase 3):
+# they take the place of the step's text only for a yes/no measure; a numeric measure reads the texts above.
+JUDGE_TEXT_YES_NO = {
+    ("Analyze", DIFFERENCES_CRITERION): """Current step: 1. Differences between groups
+
+To be evaluated: for each condition by groups (confirmed_define.conditions_by_groups, with the column of the parallel
+processes when they were confirmed), how the share of the value that counts changes among all its groups on the whole
+file, how strong the association is and whether it is statistically significant.
+
+Satisfied when the results contain, for each condition by groups, the share of the value that counts compared among
+all its groups, with the strength of the association and its significance; with two groups, the comparison of the two
+shares is the same. A comparison of two groups out of more does not compare all of them.
+
+In reading and for_person: a significant association says that the share changes among the groups, not which group
+nor why: the share of each group and the cells that weigh most say where; the group where the share is worst is where
+to look, not the cause; significant is not important: the strength of the association says how much the share
+changes; a share already takes into account how much each group produced.
+
+Examples, from other cases
+- results: r6, the share of late invoices (`late`) for each `desk`, without a test. → missing: «Whether the share of
+  late invoices changes among all the `desk` groups, with the strength and the significance of the association. The
+  shares by group are done: do not ask for them again.»
+- results: r14, the share of returned orders (`returned`) changes among the `carrier` groups, a weak but significant
+  association, most from carrier C, with 9% against about 4% of the others; r15, no significant association with
+  `weekday`. → done, established on r14, r15; for_person: «Die Rücksendungen hängen vom Spediteur ab, vor allem von
+  C mit etwa 9% gegen rund 4% bei den anderen; der Zusammenhang ist schwach, aber sicher. Mit dem Wochentag sieht man
+  keinen Zusammenhang.»
+""",
+    ("Analyze", SELECTION_CRITERION): """Current step: 4. Selection of the columns
+
+To be evaluated: which conditions are associated with the measure when the others are taken into account. As soon as
+this step became current, the application ran the logistic regression with forward selection on the measure (the
+value that counts against the other) and every condition to examine: at each step the condition with the lowest
+p-value enters, if it is below the threshold and every VIF of the model stays below 5 with it; it stops when no
+condition can enter. The p-value of a condition is that of the likelihood-ratio test of all its terms together, so a
+condition by groups is tested as a whole.
+
+Satisfied when the results contain that result: declare it done on its reference (only that result satisfies this
+step). If the analysis was refused, the application has already closed this step with the reason.
+
+In reading and for_person: a condition that holds goes with the measure also when the others are taken into account;
+the share of the deviance each one explains (McFadden R² added) says how much it weighs, and the application writes
+that order in the delivery. An odds ratio says how many times the odds of the value that counts multiply for one unit
+more of a numeric condition, or for a group against the reference group, with the other conditions of the model held
+fixed: odds are not probabilities, so never write that something is a number of times more likely. A condition that
+overlaps with another cannot be told apart from it in these data: it adds nothing beyond it, or together they would
+make both estimates unreliable; say that their effects cannot be separated. A condition that does not hold has no
+support here, which is not proof that it has no effect. An association is not a cause.
+
+Example, from another case
+- results: r18, `supplier` enters first and explains most of the deviance, `oven_temp` second and explains little,
+  with an odds ratio of 1.08 for each degree more; `operator` overlaps with `supplier`; `batch_size` does not hold. →
+  done, established on r18; for_person: «Le fournisseur est le plus lié aux pièces rebutées, la température du four un
+  peu: chaque degré de plus multiplie les chances de rebut par environ 1,08, les autres colonnes restant égales.
+  L'opérateur ne peut pas être séparé du fournisseur dans ces données.»
+""",
+}
+ASK_TEXT_YES_NO = {
+    ("Analyze", DIFFERENCES_CRITERION): """Current step: 1. Differences between groups
+
+To be evaluated: for each condition by groups (confirmed_define.conditions_by_groups, with the column of the parallel
+processes when they were confirmed), how the share of the value that counts changes among all its groups on the whole
+file, how strong the association is and whether it is statistically significant.
+
+Examples of questions, from other cases
+- «Does the share of late invoices (`late`) change among all the `desk` groups? How strong is the association, and is
+  it statistically significant?»
+- «La quota di ordini resi (`returned`) cambia fra tutti i `carrier`? Quanto è forte il legame, ed è statisticamente
+  significativo?»
+""",
+}
+
+
+def fitting_selection(chain) -> str:
+    """The selection of the columns that fits the confirmed measure (phase 3): the logistic one for a yes/no measure,
+    the linear one otherwise."""
+    return LOGISTIC_SELECTION if _measure_kind(chain) == "yes_no" else LINEAR_SELECTION
+
+
+def criterion_tools(chain, phase: str, index: int) -> list[str]:
+    """The analyses of a step for the confirmed Define: the control chart that fits it in Measure 3; with a yes/no
+    measure, the chi-square test in place of the tests for numbers in Analyze 1 and the logistic selection in
+    Analyze 4. A numeric measure has the lists of `CRITERION_TOOLS`."""
+    tools = list(CRITERION_TOOLS[phase][index])
+    if phase == "Measure" and index == STABILITY_CRITERION:
+        # the control chart that fits the confirmed Define, and no other (user decision of 9 December 2026): the
+        # kind of measure and the confirmed rational subgroups decide it, as the general rule of the charts
+        fitting = _fitting_chart(chain)
+        return [name for name in tools if name not in TIME_CHARTS or name == fitting]
+    if phase == "Analyze" and index == SELECTION_CRITERION:
+        return [fitting_selection(chain)]
+    if phase == "Analyze" and index == DIFFERENCES_CRITERION and _measure_kind(chain) == "yes_no":
+        tools = [name for name in tools if name not in NUMERIC_COMPARISONS]
+        at = tools.index(TWO_PROPORTIONS) if TWO_PROPORTIONS in tools else len(tools)
+        return tools[:at] + [CHI_SQUARE] + tools[at:]
+    return tools
 
 
 DEFINE_GUIDANCE = """confirmed_define: what the person confirmed in Define, the only source of these items. The
@@ -1015,11 +1122,17 @@ def found(work: dict, confirmed: ConfirmedDefine | None = None) -> list[dict]:
         source = {"capability": cap.id, "arguments": evidence["arguments"],
                   "columns": _read_columns(cap, evidence["arguments"], evidence.get("scope_columns")),
                   "artifact": artifacts.get(evidence.get("step_id"))}
-        if cap.id == SELECTION:
+        if cap.id in SELECTION_TOOLS:
             tables = evidence["result"].get("tables_as_records") or {}
-            source["selection"] = json_safe({"key_metrics": evidence["result"].get("key_metrics") or {},
-                                             "candidates": tables.get("candidates") or [],
-                                             "steps": tables.get("steps") or []})
+            # the logistic selection writes its readings with spaces («does not hold»), the linear with underscores:
+            # one form for every reader of the register
+            candidates = [{**row, "reading": str(row.get("reading") or "").replace(" ", "_")}
+                          for row in tables.get("candidates") or []]
+            kept = {"key_metrics": evidence["result"].get("key_metrics") or {}, "candidates": candidates,
+                    "steps": tables.get("steps") or [], "capability": cap.id}
+            if cap.id == LOGISTIC_SELECTION:  # the odds ratios of the chosen model, for the final text
+                kept.update(coefficients=tables.get("coefficients") or [], encoding=tables.get("encoding") or [])
+            source["selection"] = json_safe(kept)
         items.append({**item, SOURCE: source})
     return items
 
@@ -1133,6 +1246,8 @@ class Chain:
     # reads by groups (`grouped_conditions`: with the column of the processes and the comparison column)
     conditions: dict = field(default_factory=lambda: {"by_groups": [], "numeric": []})
     grouped: list[str] = field(default_factory=list)
+    # the number of groups of each condition read by groups (phase 3: a pair of two groups compares them all)
+    levels: dict = field(default_factory=dict)
     ordered: bool = False  # a time order was confirmed
     # the calls the application or a tool refused, from the register of the exchanges, never from the chat's words:
     # phase, step, request, capability, arguments, reason (PIANO_ACCORTEZZE.md, step A)
@@ -1153,13 +1268,7 @@ class Chain:
     @property
     def tool_ids(self) -> list[str]:
         """The analyses of the current step: the chat has exactly them; the judge and the asker never see them."""
-        tools = list(CRITERION_TOOLS[self.phase][self.current])
-        if self.phase == "Measure" and self.current == STABILITY_CRITERION:
-            # the control chart that fits the confirmed Define, and no other (user decision of 9 December 2026): the
-            # kind of measure and the confirmed rational subgroups decide it, as the general rule of the charts
-            fitting = _fitting_chart(self)
-            tools = [name for name in tools if name not in TIME_CHARTS or name == fitting]
-        return tools
+        return criterion_tools(self, self.phase, self.current)
 
     @property
     def writable(self) -> bool:
@@ -1241,6 +1350,9 @@ class Chain:
         return replace(context, view={**context.view, "results_of_this_assessment": lines})
 
     def selection_arguments(self) -> dict:
+        if _measure_kind(self) == "yes_no":  # the logistic selection counts the confirmed value
+            return {"y_col": self.confirmed.measure, "success_value": self.confirmed.event, "x_cols": list(self.causes),
+                    **({"group_cols": list(self.groups)} if self.groups else {})}
         return {"y_col": self.confirmed.measure, "x_cols": list(self.causes),
                 **({"group_cols": list(self.groups)} if self.groups else {})}
 
@@ -1272,7 +1384,11 @@ class Chain:
         """A result of the required selection: the measure against every possible cause of the sheet."""
         source = entry.get("source") or {}
         args = source.get("arguments") or {}
-        if (source.get("capability") == SELECTION and args.get("y_col") == self.confirmed.measure
+        if source.get("capability") not in SELECTION_TOOLS:
+            return
+        fitting = fitting_selection(self)
+        if (source.get("capability") == fitting and args.get("y_col") == self.confirmed.measure
+                and (fitting != LOGISTIC_SELECTION or str(args.get("success_value")) == str(self.confirmed.event))
                 and set(self.causes) <= set(args.get("x_cols") or []) and source.get("selection")
                 and (self.selection or {}).get("status") != "done"):
             self.selection = {"status": "done", "ref": entry["ref"], **source["selection"]}
@@ -1282,14 +1398,14 @@ class Chain:
         limit (plan, phase 3, point 7)."""
         from src.agent.conversation import _describe, get_capability
 
-        args = self.selection_arguments()
-        name = get_capability(SELECTION).name + f" ({_describe(get_capability(SELECTION), args)})"
+        args, capability = self.selection_arguments(), get_capability(fitting_selection(self))
+        name = capability.name + f" ({_describe(capability, args)})"
         ref = f"r{len(self.results) + 1}"
         item = {"analysis": name, "refused_by_the_tool": reason}
         self.results.append({"ref": ref, "phase": self.phase, "steps": [[self.phase, SELECTION_CRITERION]],
                              "item": item, "times": 1, "artifacts": [],
                              "key": json.dumps(item, sort_keys=True, ensure_ascii=False),
-                             "source": {"capability": SELECTION, "arguments": args, "columns": []}})
+                             "source": {"capability": capability.id, "arguments": args, "columns": []}})
         self.selection = {"status": "refused", "ref": ref, "reason": reason}
         self.states[SELECTION_CRITERION] = f"not possible with these data ({ref}): the tool refused it: {reason}"
         if self.current == SELECTION_CRITERION:
@@ -1460,8 +1576,7 @@ class Chain:
         elif self.phase == "Analyze" and current == SELECTION_CRITERION:
             done = self.selection if (self.selection or {}).get("status") == "done" else None
             if done is None:
-                why = ("the multiple regression with the selection of the columns, on the measure and every possible "
-                       "cause, is not in the register")
+                why = (f"{_selection_words(self)}, on the measure and every possible cause, is not in the register")
             elif done["ref"] not in valid:
                 why = f"it does not cite the result of the selection ({done['ref']})"
         state = getattr(turn, "state", None) or SYNTHESIS_STATE
@@ -1610,6 +1725,33 @@ def _gathers(chain, column: str, process) -> bool:
     return bool(sizes) and sizes["median_rows"] > 1
 
 
+def _selection_words(chain) -> str:
+    """The required selection of Analyze 4 in words, for the box and the judge's notice."""
+    if fitting_selection(chain) == LOGISTIC_SELECTION:
+        return "the logistic regression with the selection of the columns"
+    return "the multiple regression with the selection of the columns"
+
+
+def _share_boxes(chain) -> list[dict]:
+    """Analyze 1 with a yes/no measure (phase 3): for each condition by groups, the share of the value that counts
+    compared among all its groups. The chi-square test of the measure against the condition does it (in either order:
+    the test is symmetric); the test of two proportions only when the condition has two groups, where it is the same
+    test as the chi-square of the 2×2 table: a pair of groups among more does not compare all of them."""
+    measure, event, boxes = chain.confirmed.measure, chain.confirmed.event, []
+    for condition in chain.grouped:
+        def fits(cap, args, condition=condition):
+            if cap == CHI_SQUARE:
+                return {args.get("row_col"), args.get("col_col")} == {measure, condition}
+            return (cap == TWO_PROPORTIONS and chain.levels.get(condition) == 2
+                    and args.get("outcome_col") == measure and args.get("group_col") == condition)
+        refs = [entry["ref"] for entry, args, _ in _entries(chain, (CHI_SQUARE, TWO_PROPORTIONS))
+                if fits(entry["source"]["capability"], args)]
+        boxes.append(_box(f"the share of {event} of `{measure}` compared among all the groups of `{condition}` on the "
+                          "whole file, with the strength and the significance of the association", refs,
+                          _refusal(chain, fits)))
+    return boxes
+
+
 def step_boxes(chain, phase: str, index: int) -> list[dict]:
     """The boxes of a step of Measure or Analyze. A step the confirmed Define rules out is closed by the application
     and never judged; a step with no box (the synthesis) imposes nothing."""
@@ -1676,6 +1818,8 @@ def step_boxes(chain, phase: str, index: int) -> list[dict]:
                 return cap in PAIRED_TOOLS and {args.get("before_col"), args.get("after_col")} == set(pairs.values())
             refs = [entry["ref"] for entry, args, _ in _entries(chain, PAIRED_TOOLS) if fits(entry["source"]["capability"], args)]
             return [_box(f"`{measure}` before and after, compared as pairs", refs, _refusal(chain, fits))]
+        if kind == "yes_no":
+            return _share_boxes(chain)
         for condition in chain.grouped:
             def fits(cap, args, condition=condition):
                 fields = COMPARISON_TOOLS.get(cap)
@@ -1722,8 +1866,8 @@ def step_boxes(chain, phase: str, index: int) -> list[dict]:
         refs = [selection["ref"]] if selection.get("status") == "done" else []
         refusal = selection.get("reason") if selection.get("status") == "refused" else None
         names = ", ".join(f"`{name}`" for name in chain.causes)
-        return [_box(f"the multiple regression with the selection of the columns: `{measure}` against every condition "
-                     f"({names})", refs, refusal)]
+        y = f"`{measure}` = {chain.confirmed.event}" if kind == "yes_no" else f"`{measure}`"
+        return [_box(f"{_selection_words(chain)}: {y} against every condition ({names})", refs, refusal)]
     return []
 
 
@@ -1839,7 +1983,13 @@ def where_order(chain) -> list[dict]:
     if selection.get("status") != "done":
         return []
     rows = [row for row in selection.get("candidates") or [] if row.get("reading") == "holds" and row.get("column")]
-    return sorted(rows, key=lambda row: -(row.get("r_squared_added") or 0))
+    added = _added(chain)
+    return sorted(rows, key=lambda row: -(row.get(added) or 0))
+
+
+def _added(chain) -> str:
+    """The share each condition adds in the selection: R² for the linear one, McFadden R² for the logistic one."""
+    return "mcfadden_r2_added" if fitting_selection(chain) == LOGISTIC_SELECTION else "r_squared_added"
 
 
 def where_text(chain) -> str:
@@ -1849,10 +1999,10 @@ def where_text(chain) -> str:
     rows = where_order(chain)
     if not rows:
         return ""
-    names = "; ".join(T.WHERE["item"].format(col=row["column"], r2=_number(row.get("r_squared_added")))
-                      for row in rows)
-    return T.WHERE["head"].format(ref=chain.selection["ref"], y=chain.confirmed.measure) + " " + names + ". " \
-        + T.WHERE["association"]
+    words, added = (T.WHERE_LOGISTIC if _added(chain) == "mcfadden_r2_added" else T.WHERE), _added(chain)
+    names = "; ".join(words["item"].format(col=row["column"], r2=_number(row.get(added))) for row in rows)
+    return words["head"].format(ref=chain.selection["ref"], y=chain.confirmed.measure) + " " + names + ". " \
+        + words["association"]
 
 
 QUARTILE_RULE_SHARE = 0.00698  # beyond Q1 - 1.5 IQR or Q3 + 1.5 IQR under a normal distribution: 2 P(Z > 2.698)
@@ -1955,6 +2105,10 @@ def verdict_lines(chain) -> list[str]:
                      for row in _records((item.get("tables") or {}).get("decisions"))]
             lines.append(f"{head}: " + "; ".join(terms) + (f"; lines {metrics['lines_reading']}"
                                                           if metrics.get("lines_reading") else ""))
+        elif cap == CHI_SQUARE and "p_value" in metrics:
+            significant = metrics.get("decision") == "Reject H0" if metrics.get("decision") else None
+            word = {True: "significant association", False: "no significant association", None: "p-value"}[significant]
+            lines.append(f"{head}: {word} (p-value {_number(metrics.get('p_value'))})")
         elif cap in (*COMPARISON_TOOLS, *PAIRED_TOOLS, "simple_linear_regression") and "p_value" in metrics:
             significant = metrics.get("decision") == "Reject H0" if metrics.get("decision") else None
             word = {True: "significant difference", False: "no significant difference", None: "p-value"}[significant]
@@ -2360,7 +2514,7 @@ def check_selection(chain, data) -> None:
     from src.agent.capability_registry import get_capability
     from src.agent.validation import check_dataset_contract, resolve_parameters
 
-    capability = get_capability(SELECTION)
+    capability = get_capability(fitting_selection(chain))
     issues = check_dataset_contract(capability, data).errors
     if not issues:
         resolution = resolve_parameters(capability, chain.selection_arguments(), data)
@@ -2377,9 +2531,10 @@ def required(chain, page, model, ports, heading) -> None:
     from src.agent.dmaic_auto.screen import say
 
     args = chain.selection_arguments()
-    text = say(page, T.PAGE["required_selection"], y=args["y_col"],
+    key = "required_selection_logistic" if fitting_selection(chain) == LOGISTIC_SELECTION else "required_selection"
+    text = say(page, T.PAGE[key], y=args["y_col"], event=chain.confirmed.event,
                cols=", ".join(f"`{column}`" for column in args["x_cols"]))
-    silent = chat(chain, page, text, model, ports, heading, forced=[{"name": SELECTION,
+    silent = chat(chain, page, text, model, ports, heading, forced=[{"name": fitting_selection(chain),
                                                                      "args": {**args, "_execute": True}}])
     chain.left -= 1
     if (chain.selection or {}).get("status") != "done":
@@ -2426,11 +2581,12 @@ def start(project, data, *, revision=None, period_columns=(), streams=None, defa
     sampled = (reference["column"],) if reference else order_columns
     samples = sample_sizes(data, sheet.measure_col, sampled, dict(confirmed.streams),
                            confirmed.event if sheet.measure_type == "yes_no" else None) if order_columns else {}
+    grouped = grouped_conditions(sheet, data, causes, streams)
     chain = Chain(person, confirmed, x_roles, [], states, order_columns=order_columns, causes=causes, groups=groups,
                   samples=samples,
                   analyze_states=analyze_start(sheet, data, causes, ordered, streams),
-                  conditions=conditions(sheet, data), grouped=grouped_conditions(sheet, data, causes, streams),
-                  ordered=ordered)
+                  conditions=conditions(sheet, data), grouped=grouped,
+                  levels={name: int(data[name].nunique()) for name in grouped}, ordered=ordered)
     chain.current = chain.first_open()
     chain.left = phase_requests(chain)
     chain.enter()
@@ -2455,6 +2611,8 @@ def guidance(chain, current, role: str) -> str:
     processes and, in Analyze, the Measure baseline when they apply."""
     common, texts = (JUDGE_COMMON, JUDGE_TEXT) if role == "judge" else (ASK_COMMON, ASK_TEXT)
     text = texts[chain.phase][current]
+    if _measure_kind(chain) == "yes_no":  # phase 3: the steps that read a yes/no measure with other analyses
+        text = (JUDGE_TEXT_YES_NO if role == "judge" else ASK_TEXT_YES_NO).get((chain.phase, current), text)
     if text is None:
         raise ValueError(f"no {role} text for {chain.phase} {CRITERIA[chain.phase][current]}")
     parts = [common, DEFINE_GUIDANCE, PHASE_LINE[chain.phase], text]
@@ -2705,42 +2863,79 @@ def _ask(chain, page, model, ports, heading, current) -> None:
 
 def selection_text(chain) -> str:
     """The chosen model and the reading of every candidate column, from the result of the selection; or the refusal
-    with its reason; or why it was not run. English: the page translates it. Empty before Analyze."""
+    with its reason; or why it was not run. With a yes/no measure the logistic selection (phase 3): its McFadden
+    pseudo R² and the odds ratios of the chosen model. English: the page translates it. Empty before Analyze."""
     from src.agent.dmaic_auto import texts as T
 
     selection, measure = chain.selection, chain.confirmed.measure
+    logistic = fitting_selection(chain) == LOGISTIC_SELECTION
+    words = T.SELECTION_LOGISTIC if logistic else T.SELECTION
+    event = chain.confirmed.event
     if chain.phase != "Analyze" and selection is None:
         return ""
     if selection is None or selection["status"] == "not_run":
-        return T.SELECTION["not_run"].format(y=measure, reason=(selection or {}).get("reason") or NOT_RUN_REASON)
+        return words["not_run"].format(y=measure, event=event,
+                                       reason=(selection or {}).get("reason") or NOT_RUN_REASON)
     if selection["status"] == "refused":
-        return T.SELECTION["refused"].format(y=measure, ref=selection["ref"], reason=selection["reason"])
+        return words["refused"].format(y=measure, event=event, ref=selection["ref"], reason=selection["reason"])
     metrics = selection["key_metrics"]
-    lines = [T.SELECTION["head"].format(y=measure, ref=selection["ref"], k=metrics.get("n_candidates"))]
+    lines = [words["head"].format(y=measure, event=event, ref=selection["ref"], k=metrics.get("n_candidates"))]
     chosen = metrics.get("selected_columns") or []
     if chosen:
-        method = T.SELECTION["forward"]
-        lines.append(T.SELECTION["model"].format(cols=", ".join(f"`{c}`" for c in chosen), method=method,
-                                                 r2=_number(metrics.get("r_squared")), n=metrics.get("n"),
-                                                 rows=metrics.get("rows_in_table")))
+        lines.append(words["model"].format(cols=", ".join(f"`{c}`" for c in chosen), method=words["forward"],
+                                           r2=_number(metrics.get("mcfadden_r2" if logistic else "r_squared")),
+                                           n=metrics.get("n"), rows=metrics.get("rows_in_table"),
+                                           events=metrics.get("events"), y=measure, event=event))
     else:
-        lines.append(T.SELECTION["no_model"])
+        lines.append(words["no_model"])
+    added = "mcfadden_r2_added" if logistic else "r_squared_added"
     for row in selection["candidates"]:
         reading = row.get("reading")
         what = T.SELECTION[reading].format(
             others=", ".join(f"`{c}`" for c in row.get("not_separable_from") or []), reason=row.get("reason") or "")
         if row.get("blocked_by_vif"):
             what += T.SELECTION["vif"].format(reason=row.get("reason") or "")
-        numbers = T.SELECTION["numbers_in_model" if row.get("p_value_in_model") is not None else "numbers_alone"].format(
+        numbers = words["numbers_in_model" if row.get("p_value_in_model") is not None else "numbers_alone"].format(
             p_alone=_number(row.get("p_value_alone")), p_model=_number(row.get("p_value_in_model")),
-            r2=_number(row.get("r_squared_added")))
+            r2=_number(row.get(added)))
         lines.append(f"- `{row['column']}`: {what}{numbers}")
+    if logistic and chosen and (odds := odds_text(selection, chosen, measure, event)):
+        lines.append(odds)
     if metrics.get("column_limit_reached"):
-        lines.append(T.SELECTION["limit"].format(limit=metrics.get("column_limit")))
-    if metrics.get("y_two_values"):
+        lines.append(words["limit"].format(limit=metrics.get("column_limit")))
+    if not logistic and metrics.get("y_two_values"):
         lines.append(T.SELECTION["two_values"].format(y=measure))
     lines.append(T.SELECTION["association"])
     return "\n\n".join(lines)  # one paragraph each: the page translates and checks each on its own
+
+
+def odds_text(selection: dict, chosen: list, measure: str, event) -> str:
+    """The odds ratios of the chosen logistic model with their 95% interval, from its tables `coefficients` and
+    `encoding`: one per numeric column (for each unit more), one per group against the reference group. Empty when the
+    tables are not there."""
+    from src.agent.dmaic_auto import texts as T
+
+    terms = {row.get("term"): row for row in selection.get("coefficients") or []}
+    encoding = {row.get("variable"): row for row in selection.get("encoding") or []}
+    parts = []
+    for column in chosen:
+        if column in encoding:
+            reference = encoding[column].get("reference_level")
+            for term in encoding[column].get("encoded_columns") or []:
+                row = terms.get(term)
+                if row is None:
+                    continue
+                group = term[len(column) + 1:] if term.startswith(f"{column}_") else term
+                parts.append(T.SELECTION_LOGISTIC["odds_group"].format(
+                    col=column, group=group, reference=reference, odds=_number(row.get("odds_ratio")),
+                    low=_number(row.get("ci_low")), high=_number(row.get("ci_high"))))
+        elif (row := terms.get(column)) is not None:
+            parts.append(T.SELECTION_LOGISTIC["odds_numeric"].format(
+                col=column, odds=_number(row.get("odds_ratio")), low=_number(row.get("ci_low")),
+                high=_number(row.get("ci_high"))))
+    if not parts:
+        return ""
+    return T.SELECTION_LOGISTIC["odds_head"].format(y=measure, event=event) + " " + "; ".join(parts) + "."
 
 
 # --- the lines Python writes in the delivery from the confirmed items (PIANO_COLLOQUIO_CONFERME §3) -------------------

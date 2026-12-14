@@ -102,7 +102,8 @@ def _claim_notes(synthesis: dict[str, Any]) -> list[str]:
                      "randomization or the absence of confounding factors, and an optimization is a prediction under "
                      "the model, not proof that an intervention works.")
     if operations & {"assess_numeric_association", "fit_simple_regression", "fit_multiple_regression",
-                     "select_regression_columns",
+                     "select_regression_columns", "fit_logistic_regression", "select_logistic_columns",
+                     "test_categorical_independence",
                      "compare_group_means_anova", "compare_two_group_means", "compare_two_group_distributions",
                      "analyze_two_factor_anova", "describe_numeric_by_group"}:
         notes.append("Observed differences and associations are hypotheses to investigate, not proven causes or interventions; "

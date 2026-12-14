@@ -2,8 +2,11 @@ import pandas as pd
 import streamlit as st
 
 from src.agent.manual_results import page_provenance
+from src.agent.tools.logistic_tools import LOGISTIC, LOGISTIC_SELECTION
+from src.agent.tools.manual_execution import run_registered
 from src.agent.tools.selection_tools import run_for_page
 from src.reporting.report_state import add_analysis_to_report, initialize_report_state
+from src.stats.logistic import MODEL_COLUMN_LIMIT, binary_levels
 from src.stats.regression import (
     calculate_correlation_matrix,
     interpret_regression_result,
@@ -13,6 +16,7 @@ from src.stats.regression import (
 )
 from src.visualization.eda_plots import plot_correlation_heatmap
 from src.visualization.model_plots import (
+    plot_logistic_event_shares,
     plot_observed_vs_predicted,
     plot_qq_residuals,
     plot_regression_line,
@@ -20,6 +24,8 @@ from src.visualization.model_plots import (
 )
 
 SELECTION = "Multiple linear regression with selection of the columns"
+LOGISTIC_LABEL = "Logistic regression"
+LOGISTIC_SELECTION_LABEL = "Logistic regression with selection of the columns"
 
 st.set_page_config(page_title="Regression", page_icon="📈", layout="wide")
 initialize_report_state()
@@ -27,7 +33,7 @@ initialize_report_state()
 st.title("07 — Regression")
 st.markdown(
     """
-    Correlation and linear regression analysis to study associations between variables, estimate effects and check the model diagnostics.  
+    Study associations with correlation, linear regression for numeric responses, or logistic regression for binary responses.
     Regression is a powerful tool, but it does not demonstrate causality without an adequate analytical design.
     """
 )
@@ -40,17 +46,18 @@ df = st.session_state["data"]
 numeric_cols = df.select_dtypes(include="number").columns.tolist()
 all_cols = df.columns.tolist()
 
-if not numeric_cols:
-    st.warning("Numeric columns are required for this module.")
-    st.stop()
-
 with st.sidebar:
     st.header("Settings")
     analysis_type = st.selectbox(
         "Analysis",
-        ["Correlation analysis", "Simple linear regression", "Multiple linear regression", SELECTION],
+        ["Correlation analysis", "Simple linear regression", "Multiple linear regression", SELECTION,
+         LOGISTIC_LABEL, LOGISTIC_SELECTION_LABEL],
     )
     alpha = st.number_input("Alpha", min_value=0.001, max_value=0.20, value=0.05, step=0.01, format="%.3f")
+
+if not numeric_cols and analysis_type not in (LOGISTIC_LABEL, LOGISTIC_SELECTION_LABEL):
+    st.warning("Numeric columns are required for this analysis.")
+    st.stop()
 
 result = None
 interpretation = None
@@ -106,6 +113,67 @@ try:
         if st.button("Run regression"):
             result = run_simple_linear_regression(df, y_col, x_col, alpha=alpha)
             interpretation = interpret_regression_result(result)
+
+    elif analysis_type in (LOGISTIC_LABEL, LOGISTIC_SELECTION_LABEL):
+        selecting = analysis_type == LOGISTIC_SELECTION_LABEL
+        capability_id = LOGISTIC_SELECTION if selecting else LOGISTIC
+        st.subheader(analysis_type)
+        if selecting:
+            st.markdown("Forward selection tests a candidate's contribution to the model on the same rows. "
+                        "The lowest p-value enters when it is below alpha divided by the number of candidates "
+                        "and every VIF remains below 5.")
+        binary = {column: levels for column in all_cols if (levels := binary_levels(df[column]))}
+        if not binary:
+            st.warning("Choose a dataset with a response column containing 2 observed outcome values.")
+            st.stop()
+        y_col = st.selectbox("Binary response Y", list(binary), key=f"{capability_id}_y")
+        event = st.selectbox("Event value", binary[y_col], index=None, format_func=repr, key=f"{capability_id}_event_{y_col}")
+        x_cols = st.multiselect("Candidate columns — numeric or categorical" if selecting else "Predictors — numeric or categorical",
+                                [column for column in all_cols if column != y_col],
+                                max_selections=30 if selecting else MODEL_COLUMN_LIMIT, key=f"{capability_id}_x")
+        asked = {"y_col": y_col, "success_value": event, "x_cols": x_cols, "alpha": alpha}
+        if selecting:
+            asked["group_cols"] = st.multiselect("Numeric candidates to read by groups",
+                                               [column for column in x_cols if column in numeric_cols],
+                                               key=f"{capability_id}_groups") or None
+        provenance = page_provenance(st.session_state)
+        revision = provenance["dataset_fingerprint"]
+        run_label = "Run logistic selection" if selecting else "Run logistic regression"
+        if st.button(run_label, disabled=event is None):
+            st.session_state[capability_id] = (asked, revision, *run_registered(capability_id, df, asked))
+        saved = st.session_state.get(capability_id)
+        found, issues = saved[2:] if saved and saved[:2] == (asked, revision) else (None, [])
+        if issues:
+            st.error(" ".join(issue.message for issue in issues))
+        elif found is not None:
+            metrics = {name: value for name, value in found.key_metrics.items()
+                       if name not in {"y_col", "success_value", "x_cols", "group_cols"}}
+            metrics_table = metrics_to_dataframe(metrics).astype(str)
+            st.dataframe(metrics_table, use_container_width=True)
+            report_tables = {"metrics": metrics_table}
+            table_names = {"candidates": "Reading of every candidate column", "steps": "Steps of the forward selection",
+                           "not_tested": "Columns refused at a step", "coefficients": "Coefficients and odds ratios",
+                           "columns": "Likelihood-ratio test by column", "encoding": "Categorical reference levels",
+                           "vif": "VIF — Variance Inflation Factor"}
+            for name, label in table_names.items():
+                if found.tables_as_records.get(name):
+                    st.markdown(f"### {label}")
+                    report_tables[name] = pd.DataFrame(found.tables_as_records[name])
+                    st.dataframe(report_tables[name], use_container_width=True)
+            logistic_figures = {}
+            if found.tables_as_records["event_shares"]:
+                st.markdown("### Observed and predicted event shares")
+                report_tables["event_shares"] = pd.DataFrame(found.tables_as_records["event_shares"])
+                chart = plot_logistic_event_shares(report_tables["event_shares"], found.artifacts["x_col"])
+                logistic_figures["event_shares"] = chart
+                st.plotly_chart(chart, use_container_width=True)
+            st.info(found.deterministic_interpretation)
+            report_label = "Add logistic selection to report" if selecting else "Add logistic regression to report"
+            if st.button(report_label):
+                add_analysis_to_report(title=analysis_type, module="Regression", description=f"Event {event!r} in `{y_col}`.",
+                                       interpretation=found.deterministic_interpretation, tables=report_tables,
+                                       figures=logistic_figures, metadata={**asked, **page_provenance(st.session_state)})
+                st.success(f"{analysis_type} added to the report.")
 
     elif analysis_type == SELECTION:
         st.subheader(SELECTION)

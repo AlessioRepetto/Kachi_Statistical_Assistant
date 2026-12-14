@@ -156,6 +156,12 @@ OPERATIONS = (
         "The event value and the groups are never inferred; rows with a missing outcome are excluded.",
     ),
     AnalyticalOperation(
+        "test_categorical_independence", "Chi-square test of independence",
+        "Test association between two categorical variables using their observed and expected counts.",
+        "Two distinct categorical or binary columns and independent observations.",
+        "Sparse expected counts can weaken the approximation. Association does not establish a cause.",
+    ),
+    AnalyticalOperation(
         "compare_group_means_anova", "One-way ANOVA with Tukey comparisons",
         "Compare the mean of a numeric variable between two or more independent groups.",
         "A numeric column, a group column with at least 2 levels and at least 2 observations per level.",
@@ -193,6 +199,18 @@ OPERATIONS = (
         "Provisional criterion of the application; a column left out may still have an effect (these data do not show "
         "that it has none); it does not "
         "demonstrate causality.",
+    ),
+    AnalyticalOperation(
+        "fit_logistic_regression", "Logistic regression",
+        "Model the odds of a chosen binary event as a function of specified predictors.",
+        "A binary response, its typed event value and one or more numeric or categorical predictors.",
+        "Odds ratios describe conditional odds. The model describes associations.",
+    ),
+    AnalyticalOperation(
+        "select_logistic_columns", "Logistic regression with selection of the columns",
+        "Select predictors for a chosen binary event by forward likelihood-ratio tests.",
+        "A binary response, its typed event value and at least two candidate columns.",
+        "The selection is exploratory. A column left out may still be associated with the outcome.",
     ),
     AnalyticalOperation(
         "rank_category_contributions", "Pareto analysis",
@@ -344,11 +362,14 @@ MANUAL_PAGES = {
     "test_two_proportions_counts": "05 — Hypothesis Tests",
     "test_one_proportion_dataset": "05 — Hypothesis Tests",
     "test_two_proportions_dataset": "05 — Hypothesis Tests",
+    "test_categorical_independence": "05 — Hypothesis Tests",
     "compare_group_means_anova": "06 — ANOVA",
     "analyze_two_factor_anova": "06 — ANOVA",
     "fit_simple_regression": "07 — Regression",
     "fit_multiple_regression": "07 — Regression",
     "select_regression_columns": "07 — Regression",
+    "fit_logistic_regression": "07 — Regression",
+    "select_logistic_columns": "07 — Regression",
     "assess_process_stability": "09 — Control Charts",
     "imr_chart": "09 — Control Charts",
     "xbar_r_chart": "09 — Control Charts",
@@ -705,6 +726,10 @@ SUITABILITY_RULES = (
                     "has only two values: the correlation with an indicator must be read with caution"),
     SuitabilityRule("response", StatisticalType.IDENTIFIER, Suitability.UNSUITABLE,
                     "is an identifier: it is not a measurement to analyze"),
+    SuitabilityRule("response", StatisticalType.BINARY, Suitability.SUITABLE, "", "fit_logistic_regression"),
+    SuitabilityRule("response", StatisticalType.BINARY, Suitability.SUITABLE, "", "select_logistic_columns"),
+    SuitabilityRule("predictor", StatisticalType.BINARY, Suitability.SUITABLE, "", "fit_logistic_regression"),
+    SuitabilityRule("predictor", StatisticalType.BINARY, Suitability.SUITABLE, "", "select_logistic_columns"),
     SuitabilityRule("response", StatisticalType.BINARY, Suitability.SUITABLE_WITH_CAUTION,
                     ("has only two values: the mean is a proportion and the hypotheses on the numeric distribution do not "
                      "hold")),
@@ -713,6 +738,7 @@ SUITABILITY_RULES = (
 # Capability parameters that play a substantive role; plots and descriptive summaries stay free (exploration).
 PARAMETER_ROLES = {
     "group_col": "group", "factor_a": "group", "factor_b": "group", "factor_cols": "group",
+    "row_col": "group", "col_col": "group",
     "x_col": "predictor", "x_cols": "predictor",
     "y_col": "response", "response_col": "response", "value_col": "response", "numeric_col": "response",
 }
@@ -815,9 +841,10 @@ ESTIMAND_ANSWERED_BY: dict[str, tuple[str, ...]] = {
     "NORMALITY_ASSESSMENT": ("test_normality_shapiro", "test_normality_anderson"),
     "CATEGORY_FREQUENCIES": ("describe_categorical_distribution",),
     "GROUP_MEAN_DIFFERENCE": ("compare_two_group_means", "compare_group_means_anova"),
-    "GROUP_DISTRIBUTION_DIFFERENCE": ("compare_two_group_distributions",),
+    "GROUP_DISTRIBUTION_DIFFERENCE": ("compare_two_group_distributions", "test_categorical_independence"),
     "NUMERIC_ASSOCIATION": ("assess_numeric_association", "fit_simple_regression"),
-    "MODEL_RELATIONSHIP": ("fit_multiple_regression", "select_regression_columns", "analyze_two_factor_anova"),
+    "MODEL_RELATIONSHIP": ("fit_multiple_regression", "select_regression_columns", "analyze_two_factor_anova",
+                           "fit_logistic_regression", "select_logistic_columns"),
     "MEAN_VS_TARGET": ("compare_mean_to_target",),
     "SPECIFICATION_PERFORMANCE": ("assess_normal_process_capability",),
     "EVENT_PROPORTION": ("test_one_proportion_counts", "test_one_proportion_dataset"),

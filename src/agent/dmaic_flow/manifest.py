@@ -1,4 +1,4 @@
-"""The 40 registered capabilities as the project mode sees them: maturity, input, what may be concluded and from what
+"""The registered capabilities as the project mode sees them: maturity, input, what may be concluded and from what
 each result depends. The registry stays the only authority on what runs; here is only what it cannot say.
 
 The limits are fixed English texts, as every text sent to the model.
@@ -96,6 +96,8 @@ _ENTRIES = (
            extra=("classification",), limits=(APPROXIMATION, NOT_EQUIVALENCE)),
     _entry("two_proportion_test_dataset", "BASE", "proportion", ("data_description", "population_inference"),
            extra=("classification", "grouping"), independent_groups=True, limits=(APPROXIMATION, NOT_EQUIVALENCE)),
+    _entry("chi_square_test_dataset", "BASE", "test", (*DESCRIBE, "association", "population_inference"),
+           extra=("grouping",), independent_groups=True, limits=(NO_CAUSE, "Sparse expected counts can weaken the approximation.")),
     _entry("one_way_anova", "ASSISTITO", "anova", (*DESCRIBE, "population_inference"), extra=("grouping",),
            independent_groups=True, limits=(NOT_EQUIVALENCE, "The assumptions on the errors are not verified.")),
     _entry("two_way_anova", "ASSISTITO", "anova", (*DESCRIBE, "population_inference"), extra=("grouping",),
@@ -107,6 +109,10 @@ _ENTRIES = (
            limits=(NO_CAUSE, "Each coefficient is conditional on the predictors included; every predictor chosen stays in.")),
     _entry("multiple_regression_selection", "LIMITATO", "regression", (*DESCRIBE, "association", "model_fit"),
            limits=(NO_CAUSE, "Provisional criterion; a column left out may still have an effect: these data do not show that it has none.")),
+    _entry("logistic_regression", "LIMITATO", "regression", (*DESCRIBE, "association", "model_fit"),
+           extra=("classification",), limits=(NO_CAUSE, "Odds ratios describe conditional odds of the chosen event.")),
+    _entry("logistic_regression_selection", "LIMITATO", "regression", (*DESCRIBE, "association", "model_fit"),
+           extra=("classification",), limits=(NO_CAUSE, "Inference after variable selection is exploratory.")),
     _entry("pareto_analysis", "BASE", "priority", ("data_description", "priority"), limits=(PRIORITY_LIMIT,)),
     _entry("imr_chart", "LIMITATO", "signal", (*DESCRIBE, "statistical_signal"), extra=("order",),
            structure=("time_order",), limits=(SPC_LIMIT,)),

@@ -74,6 +74,13 @@ CAPABILITY_RETURNS: dict[str, dict] = {
         "tables": {
         },
     },
+    "chi_square_test_dataset": {
+        "values": ("chi2", "dof", "p_value", "cramers_v", "n", "rows_excluded_missing", "min_expected",
+                   "share_cells_expected_below_5", "decision"),
+        "tables": {"observed": ("row_level", "col_level", "count"), "expected": ("row_level", "col_level", "count"),
+                   "residuals": ("row_level", "col_level", "adjusted_residual"),
+                   "column_shares": ("row_level", "col_level", "share")},
+    },
     "two_sample_ttest": {
         "values": ("test_name", "group_a", "group_b", "n_a", "n_b", "mean_a", "mean_b", "std_a", "std_b",
                    "difference_mean_a_minus_b", "ci_low", "ci_high", "statistic", "p_value", "alpha", "alternative",
@@ -230,6 +237,28 @@ CAPABILITY_RETURNS: dict[str, dict] = {
             "qq_quantiles": ("percentile", "observed_z", "theoretical_z", "difference"),
             "shape_measures": ("measure", "value"),
         },
+    },
+    "logistic_regression": {
+        "values": ("n", "events", "non_events", "rows_excluded", "llr_statistic", "llr_dof", "llr_p_value",
+                   "mcfadden_r2", "converged", "y_col", "success_value", "x_cols", "alpha"),
+        "tables": {"coefficients": ("term", "coefficient", "std_error", "z", "p_value", "odds_ratio", "ci_low", "ci_high"),
+                   "columns": ("column", "lr_statistic", "dof", "p_value", "mcfadden_r2_added"),
+                   "encoding": ("variable", "reference_level", "encoded_columns"), "vif": ("variable", "vif"),
+                   "event_shares": ("group", "n", "observed_share", "predicted_share")},
+    },
+    "logistic_regression_selection": {
+        "values": ("y_col", "success_value", "x_cols", "group_cols", "alpha", "method", "test", "threshold",
+                   "vif_limit", "n_candidates", "selected_columns", "n_selected", "column_limit", "column_limit_reached",
+                   "rows_in_table", "n", "events", "non_events", "rows_excluded", "llr_statistic", "llr_dof",
+                   "llr_p_value", "mcfadden_r2", "converged"),
+        "tables": {"candidates": ("column", "read_as", "terms", "reading", "not_separable_from", "blocked_by_vif",
+                                  "p_value_alone", "p_value_in_model", "n_alone", "mcfadden_r2_added", "reason"),
+                   "steps": ("step", "column", "p_value", "columns_in_model", "n", "mcfadden_r2", "mcfadden_r2_added", "max_vif"),
+                   "not_tested": ("step", "column", "reason"),
+                   "coefficients": ("term", "coefficient", "std_error", "z", "p_value", "odds_ratio", "ci_low", "ci_high"),
+                   "columns": ("column", "lr_statistic", "dof", "p_value", "mcfadden_r2_added"),
+                   "encoding": ("variable", "reference_level", "encoded_columns"), "vif": ("variable", "vif"),
+                   "event_shares": ("group", "n", "observed_share", "predicted_share")},
     },
     "pareto_analysis": {
         "values": ("category_count", "total_count", "vital_few_count"),

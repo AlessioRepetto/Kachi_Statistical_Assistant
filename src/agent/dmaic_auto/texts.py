@@ -695,6 +695,8 @@ PAGE = {
     "assessment_error": "The Statistical Assessment stopped because of an error of the application.",
     "required_selection": "Step required in Analyze: the multiple linear regression with selection of the columns, "
                           "`{y}` against every possible cause ({cols}).",
+    "required_selection_logistic": "Step required in Analyze: the logistic regression with selection of the columns, "
+                                   "`{y}` = {event} against every possible cause ({cols}).",
     # what came of a question of the Statistical Assessment, in place of the chat's text (PROMPT_GIUDICE_E_DOMANDE.md,
     # second version): the analyses run and those refused by the application are shown as in the chat
     "step_too_many": "Not run: the question asked for {n} analyses, at most five.",
@@ -868,6 +870,12 @@ WHERE = {  # where to look first, in the order computed from the selection (PIAN
     "item": "`{col}` (R² added {r2})",
     "association": "It is an order of association in these data, not of cause.",
 }
+WHERE_LOGISTIC = {  # the same for a yes/no measure: the logistic selection (PIANO_CHI_QUADRO_E_LOGISTICA.md, phase 3)
+    "head": "Where to look first, in the order of the share of the deviance of `{y}` each condition explains in the "
+            "selection of the columns ({ref}):",
+    "item": "`{col}` (McFadden R² added {r2})",
+    "association": WHERE["association"],
+}
 FLAGGED = ("Check of the application: this sentence of the answer above contradicts a result of the assessment, and is "
            "kept here as a limit:")
 FLAGGED_LINE = "The result it contradicts: {line}"
@@ -902,13 +910,38 @@ SELECTION = {  # the final text of the required selection (plan «registro e met
     "numbers_in_model": " (p-value in the model {p_model}, R² added {r2}; alone {p_alone})",
     "numbers_alone": " (p-value alone {p_alone})",
     "limit": "The limit of {limit} columns of the multiple regression stopped part of the selection.",
-    "two_values": "`{y}` has two values: every model is a linear regression on 0/1, not a logistic regression.",
+    "two_values": "`{y}` has two values but was not confirmed in Define as a measure of good and bad units: every model "
+                  "is a linear regression on 0/1, which is not a method for a yes/no response; confirmed as such, the "
+                  "application uses the logistic regression.",
     "association": "These are associations in these data, not causes: a column that does not hold may still have an "
                    "effect, because these data do not show that it has none.",
     "refused": "Multiple linear regression with selection of the columns ({ref}), required in Analyze: not possible on "
                "`{y}` with these data. The tool refused it: {reason}",
     "not_run": "Multiple linear regression with selection of the columns, required in Analyze: not run on `{y}` ({reason}).",
     "stopped": "you stopped the assessment before it was run",
+}
+# the same final text for a yes/no measure (PIANO_CHI_QUADRO_E_LOGISTICA.md, phase 3); the readings of the candidates,
+# the association and «stopped» are those of SELECTION
+SELECTION_LOGISTIC = {
+    "head": "Logistic regression with selection of the columns ({ref}), required in Analyze: `{y}` = {event} against "
+            "its {k} possible causes.",
+    "model": "Chosen model: {cols}, by {method}; McFadden pseudo R² {r2}, on {n} of the {rows} rows, {events} of them "
+             "with `{y}` = {event}.",
+    "forward": "forward selection, in their order of entry (a column enters when its likelihood-ratio test is below "
+               "the threshold and every VIF of the model stays below 5 with it)",
+    "no_model": "No column passes the threshold of the selection: there is no chosen model. This does not show that the "
+                "columns have no effect.",
+    "numbers_in_model": " (p-value in the model {p_model}, McFadden R² added {r2}; alone {p_alone})",
+    "numbers_alone": " (p-value alone {p_alone})",
+    "odds_head": "Odds ratios of the chosen model, with their 95% interval: how many times the odds of `{y}` = {event} "
+                 "multiply, the other columns of the model held fixed (odds, not probabilities):",
+    "odds_numeric": "`{col}` {odds} ({low} to {high}) for each unit more of `{col}`",
+    "odds_group": "`{col}` {group} against {reference} {odds} ({low} to {high})",
+    "limit": "The limit of {limit} columns of the logistic regression stopped part of the selection.",
+    "refused": "Logistic regression with selection of the columns ({ref}), required in Analyze: not possible on "
+               "`{y}` = {event} with these data. The tool refused it: {reason}",
+    "not_run": "Logistic regression with selection of the columns, required in Analyze: not run on `{y}` = {event} "
+               "({reason}).",
 }
 PROGRESS = {  # under the chat, in English like the buttons and the spinner; the steps of the cycle are not known ahead
     "chain": "{stage} · {criterion} · Exchanges left: {left}",

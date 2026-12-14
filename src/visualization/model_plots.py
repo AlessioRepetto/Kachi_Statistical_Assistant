@@ -7,6 +7,18 @@ import plotly.graph_objects as go
 from scipy import stats
 
 
+def plot_logistic_event_shares(shares: pd.DataFrame, x_col: str):
+    figure = go.Figure()
+    figure.add_bar(name="Observed", x=shares["group"], y=shares["observed_share"], customdata=shares["n"],
+                   hovertemplate="%{x}: %{y:.1%} (%{customdata} rows)")
+    figure.add_bar(name="Predicted", x=shares["group"], y=shares["predicted_share"],
+                   hovertemplate="%{x}: %{y:.1%}")
+    figure.update_layout(barmode="group", xaxis_title=x_col, yaxis_title="Event share")
+    figure.update_xaxes(type="category")
+    figure.update_yaxes(tickformat=".0%", range=[0, 1])
+    return figure
+
+
 def plot_residuals_vs_fitted(fitted: pd.Series, residuals: pd.Series, title: str = "Residuals vs fitted"):
     df = pd.DataFrame({"fitted": fitted, "residuals": residuals}).dropna()
     fig = px.scatter(df, x="fitted", y="residuals", title=title)

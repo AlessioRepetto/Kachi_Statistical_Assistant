@@ -11,7 +11,7 @@ from src.agent.analysis_knowledge import CONCEPT_REGISTRY, OPERATION_REGISTRY
 from src.agent.application_guide import AVAILABILITY_SECTION, GUIDE_TOPICS, load_guide_sections
 from src.agent.capability_registry import CAPABILITIES, get_capability
 from src.agent.capability_returns import returns_of
-from src.agent.column_fit import exact_fits
+from src.agent.column_fit import TYPED_ANALYSES, eligible_typed_analyses, exact_fits, typed_fits
 from src.agent.dmaic_knowledge import (
     SECTION_NOT_AVAILABLE, SECTION_NOTES, SECTION_TOOLS, load_sections)
 from src.agent.match_vocabulary import MATCH_TEXT
@@ -27,6 +27,7 @@ from src.agent.schemas import (
 )
 from src.agent.state import failure, merge_information, merge_issues, trace_step
 from src.agent.validation import dataset_fingerprint
+from src.agent.word_edges import named
 
 
 MAX_STEPS = 5
@@ -289,6 +290,10 @@ USAGE_NOTES = {
 }
 MAX_KEPT = 4
 
+# Keep the original exact-fit limit for signatures with ordinary column roles. The categorical and binary
+# signatures need a separate fit check. The reference index always lists the whole registry.
+INITIAL_CAPABILITIES = tuple(cap for cap in CAPABILITIES if cap.id not in TYPED_ANALYSES)
+
 
 def _match_score(text: str, cap, *, request: bool = False) -> int:
     words = set(re.findall(r"\w{3,}", text))
@@ -300,20 +305,30 @@ def _match_score(text: str, cap, *, request: bool = False) -> int:
 
 
 def select_tools(request: str, previous: list[str] | None = None, *, kept: list[str] | tuple = (),
-                 context: str = "", column_types: dict[str, str] | None = None) -> list[str]:
+                 context: str = "", column_types: dict[str, str] | None = None, data: Any = None) -> list[str]:
     """Rank descriptions locally; the full catalog remains discoverable, never an intent classifier.
 
-    Pending proposals come first, then the capabilities of current validated evidence, then the tools that need
-    exactly the columns named in the message (`column_fit`, with `column_types` of the dataset; no words), then the
-    ranking of the current message, with the recent conversation as a weaker signal for follow-ups.
+    Pending proposals and tools of current evidence come first. In chat, registered identifiers named explicitly
+    come next. The fit checks for the named columns precede the ranking of the current message, with the recent
+    conversation as a weaker signal for follow-ups.
     """
     request, context = request.casefold(), context.casefold()
-    ranked = sorted(CAPABILITIES, key=lambda cap: (
-        -(2 * _match_score(request, cap, request=True) + _match_score(context, cap)), cap.id))
+
+    eligible = eligible_typed_analyses(data)
+    candidates = [cap for cap in CAPABILITIES if cap.id not in TYPED_ANALYSES or cap.id in eligible]
+
+    def rank(cap):
+        score = 2 * _match_score(request, cap, request=True) + _match_score(context, cap)
+        return -score, cap.id in TYPED_ANALYSES, cap.id
+
     ids = [item for item in previous or [] if get_capability(item)]
     ids += [item for item in dict.fromkeys(kept) if get_capability(item)][:MAX_KEPT]
-    ids += exact_fits(request, column_types or {})
-    ids += [cap.id for cap in ranked]
+    if data is not None:
+        ids += [cap.id for cap in candidates if named(request, cap.id)]
+    ids += exact_fits(request, column_types or {}, INITIAL_CAPABILITIES)
+    ids += [cap.id for cap in sorted((get_capability(name)
+                                     for name in typed_fits(request, column_types or {}, data)), key=rank)]
+    ids += [cap.id for cap in sorted(candidates, key=rank)]
     return list(dict.fromkeys(ids))[:MAX_VISIBLE]
 
 

@@ -44,8 +44,8 @@ PHASE_TOOLS = {"define": DEFINE_TOOLS, "measure": MEASURE_TOOLS, "analyze": ANAL
 
 
 def never_exposed() -> tuple[str, ...]:
-    """The registered tools that do not read the loaded file: never in an assessment."""
-    return tuple(cap.id for cap in CAPABILITIES if cap.category == "doe" or cap.input_kind != "dataset")
+    """Registered tools outside this assessment's explicit phase lists."""
+    return tuple(cap.id for cap in CAPABILITIES if cap.id not in ANALYZE_TOOLS)
 
 
 # The assessment's rules in place of the chat parts of the conversation's system instruction (step 2b): those say to run

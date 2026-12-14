@@ -3,8 +3,10 @@ import pandas as pd
 import streamlit as st
 
 from src.agent.manual_results import page_provenance
+from src.agent.tools.manual_execution import run_registered
 from src.reporting.report_state import add_analysis_to_report, initialize_report_state
 from src.stats.hypothesis_tests import (
+    chi_square_category,
     interpret_test_result,
     mann_whitney_test,
     one_proportion_test,
@@ -15,7 +17,9 @@ from src.stats.hypothesis_tests import (
     two_sample_ttest,
     wilcoxon_test,
 )
-from src.visualization.stats_plots import plot_before_after, plot_group_box
+from src.visualization.stats_plots import plot_before_after, plot_chi_square_shares, plot_group_box
+
+CHI_SQUARE = "Chi-square test of independence"
 
 st.set_page_config(page_title="Hypothesis Tests", page_icon="🧪", layout="wide")
 initialize_report_state()
@@ -24,7 +28,7 @@ st.title("05 — Hypothesis Tests")
 st.markdown(
     """
     Main statistical tests for typical Lean Six Sigma comparisons. 
-    Tests on means, paired comparisons, non-parametric alternatives and tests on proportions are available.
+    Compare means or proportions, run paired or rank-based tests, or test independence between categories.
     """
 )
 
@@ -49,10 +53,12 @@ with st.sidebar:
             "Wilcoxon signed-rank test",
             "One proportion z-test",
             "Two proportion z-test",
+            CHI_SQUARE,
         ],
     )
     alpha = st.number_input("Alpha", min_value=0.001, max_value=0.20, value=0.05, step=0.01, format="%.3f")
-    alternative_label = st.selectbox("Alternative hypothesis", ["Two-sided", "Greater", "Less"])
+    alternative_label = (st.selectbox("Alternative hypothesis", ["Two-sided", "Greater", "Less"])
+                         if test_type != CHI_SQUARE else None)
 
 result = None
 result_df = None
@@ -60,7 +66,50 @@ interpretation = None
 fig = None
 
 try:
-    if test_type == "One-sample t-test":
+    if test_type == CHI_SQUARE:
+        st.subheader(CHI_SQUARE)
+        st.markdown("Test association between 2 categorical columns. Boolean and numeric binary columns can define groups. "
+                    "Pearson's test uses complete rows and omits the Yates correction, including for a 2 by 2 table.")
+        options = [column for column in df if chi_square_category(df[column])]
+        if len(options) < 2:
+            st.warning("At least 2 categorical or binary columns are required.")
+            st.stop()
+        left, right = st.columns(2)
+        row_col = left.selectbox("Row variable", options)
+        col_col = right.selectbox("Column variable", [column for column in options if column != row_col])
+        asked = {"row_col": row_col, "col_col": col_col, "alpha": alpha}
+        provenance = page_provenance(st.session_state)
+        revision = provenance["dataset_fingerprint"]
+        if st.button("Run chi-square test"):
+            st.session_state["chi_square_result"] = (asked, revision, *run_registered("chi_square_test_dataset", df, asked))
+        saved = st.session_state.get("chi_square_result")
+        found, issues = saved[2:] if saved and saved[:2] == (asked, revision) else (None, [])
+        if issues:
+            st.error(" ".join(issue.message for issue in issues))
+        elif found is not None:
+            tables = {"metrics": pd.DataFrame([found.key_metrics]).T.rename(columns={0: "Value"}).astype(str)}
+            st.dataframe(tables["metrics"], use_container_width=True)
+            for name, label, value in (("observed", "Observed counts", "count"),
+                                       ("expected", "Expected counts", "count"),
+                                       ("residuals", "Adjusted standardized residuals", "adjusted_residual")):
+                st.markdown(f"### {label}")
+                table = pd.DataFrame(found.tables_as_records[name]).pivot(index="row_level", columns="col_level", values=value)
+                tables[name] = table.rename_axis(index=row_col, columns=col_col)
+                st.dataframe(tables[name], use_container_width=True)
+            tables["column_shares"] = pd.DataFrame(found.tables_as_records["column_shares"])
+            chart = plot_chi_square_shares(tables["column_shares"], row_col, col_col)
+            st.plotly_chart(chart, use_container_width=True)
+            for warning in found.warnings:
+                st.warning(warning)
+            st.info(found.deterministic_interpretation)
+            if st.button("Add chi-square test to report"):
+                add_analysis_to_report(title=CHI_SQUARE, module="Hypothesis Tests",
+                                       description=f"Pearson's chi-square test for `{row_col}` and `{col_col}`.",
+                                       interpretation=found.deterministic_interpretation, tables=tables,
+                                       figures={"column_shares": chart}, metadata={**asked, **page_provenance(st.session_state)})
+                st.success("Chi-square test added to the report.")
+
+    elif test_type == "One-sample t-test":
         st.subheader("One-sample t-test")
         st.markdown("Check whether the mean of a numeric variable is different from, greater than or less than a target.")
         if not numeric_cols:

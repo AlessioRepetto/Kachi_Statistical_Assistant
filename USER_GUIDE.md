@@ -6,7 +6,7 @@ This guide describes the behavior currently implemented in the application. It d
 
 - **dataset pages**, which operate on the DataFrame loaded through Data Upload;
 - **structured manual tools**, such as Cause & Effect Matrix and FMEA, which use information entered directly on their page;
-- **AI Assistant capabilities**, which can execute only explicitly registered and validated analyses (41 capabilities covering the functions of pages 01–14), while also answering page-usage questions from this guide.
+- **AI Assistant capabilities**, which can execute only explicitly registered and validated analyses (44 capabilities covering the functions of pages 01–14), while also answering page-usage questions from this guide.
 
 The application supports analytical work but does not replace process knowledge, measurement-system evaluation, experimental discipline, or expert review.
 
@@ -192,7 +192,7 @@ The assistant never sees the histogram or the Q-Q plot. With each normality test
 
 ### Shared controls
 
-The page requires an uploaded dataset. In the sidebar select the test, alpha, and alternative (`Two-sided`, `Greater`, or `Less`). Directional alternatives must be chosen before seeing the result and interpreted using the function's difference direction.
+The page requires an uploaded dataset. In the sidebar select the test and alpha. For tests with directional alternatives, choose `Two-sided`, `Greater`, or `Less` before seeing the result and interpret it using the function's difference direction.
 
 ### Tests and inputs
 
@@ -203,14 +203,17 @@ The page requires an uploaded dataset. In the sidebar select the test, alpha, an
 - **Wilcoxon signed-rank test**: two aligned before/after columns; all-zero paired differences are invalid.
 - **One proportion z-test**: manual successes/observations/target or counts derived from a selected binary outcome.
 - **Two proportion z-test**: two manual count/size pairs or a binary outcome split by a grouping column.
+- **Chi-square test of independence**: choose 2 distinct categorical columns from the dataset as **Row variable** and **Column variable**. Boolean columns and numeric binary codes can also define levels. Click **Run chi-square test**. The test uses complete rows and omits the Yates correction, including in a 2 by 2 table.
 
 ### Outputs and interpretation
 
 Outputs vary by test and can include estimates, differences, test statistic, p-value, confidence interval, effect size, Levene test, and decision. Statistical significance is not the same as practical importance. “Do not reject” does not establish equality or equivalence. Verify independence, pairing, sampling design, distributional assumptions, and adequate sample size.
 
+For chi-square, read the observed and expected counts, adjusted standardized residuals, and graph of observed shares within each column level. Cramér's V summarizes the strength of the association. The page warns if any expected count is below 1 or more than 20% are below 5. Treat the p-value cautiously when that warning appears. Use **Add chi-square test to report** to keep the result and its graph.
+
 ### AI Assistant availability
 
-All tests of this page are executable: `one_sample_ttest`, `two_sample_ttest`, `paired_ttest`, `mann_whitney_test`, `wilcoxon_test`, and one-/two-proportion tests from counts (no dataset needed) or from a dataset. Pairing, groups and the success level must be named by you; the assistant never infers them.
+The registry includes `one_sample_ttest`, `two_sample_ttest`, `paired_ttest`, `mann_whitney_test`, `wilcoxon_test`, `chi_square_test_dataset`, and one-/two-proportion tests from counts or from a dataset. Specify pairing, groups and the success level where the test requires them.
 
 ### What the assistant reads from the figures
 
@@ -260,13 +263,23 @@ Choose numeric Y and one or more numeric or categorical predictors. Categorical 
 
 Choose numeric Y and at least two candidate columns, numeric or categorical; numeric candidates can be read by groups (each value becomes a group compared with the reference group). Click **Run selection**. The page keeps the candidates that explain Y together: the full model when it can be estimated with its residuals and every VIF, otherwise forward selection, where at each step the column with the lowest p-value enters if it is below alpha divided by the number of candidates. The p-value of a column is that of the partial F test of all its terms (the model with and without it, on the same rows), shown with the R² it adds. Each candidate holds, does not hold, cannot be separated from another (it matters alone, not together with it) or is not estimable (the regression refuses it alone, with the reason). The page shows the steps, the columns refused at a step, the rows used and left out, the coefficients, VIF and residual charts of the final model. Every model is the multiple regression above, so at most 10 columns per model: when that limit stops the selection, the page says so. A Y with two values is fitted as a linear regression on 0/1. When no model can be estimated the selection is refused with the reason of every column. The criterion is provisional, a method of the application: a column left out is not shown to have no effect.
 
+### Logistic regression
+
+Choose a **Binary response Y**, its **Event value**, and 1 to 10 numeric or categorical predictors. Click **Run logistic regression**. The result gives event and non-event counts, rows excluded, McFadden's pseudo R², likelihood-ratio tests for the model and each predictor, and coefficient estimates with Wald p-values and odds-ratio intervals. Categories are compared with the reference level shown in the encoding table. The chart compares observed and average fitted event probabilities by group or numeric class of the first predictor. Save the result with **Add logistic regression to report**.
+
+An odds ratio multiplies the event odds, which equal the event probability divided by the non-event probability. Interpret it per unit increase for a numeric predictor or against the reference for a categorical predictor, holding the others fixed. The model assumes independent observations and a linear relationship between each numeric predictor and the log odds. Separation, insufficient data and variance inflation factors (VIF) of 5 or more can prevent a fit.
+
+### Logistic regression with selection of the columns
+
+Choose the binary response and event, then select 2 to 30 candidates. To treat coded numbers as categories, choose them under **Numeric candidates to read by groups**. **Run logistic selection** tests candidates by adding each to the current model and comparing both fits on the same complete rows. The lowest likelihood-ratio p-value must be below alpha divided by the number of candidates, and all VIFs must stay below 5. The process stops when no candidate qualifies or the model reaches 10 predictors. It reports every candidate, the order of entry, the added McFadden pseudo R² and any final model. Use **Add logistic selection to report** to keep the result. A column left out can still be associated with the outcome.
+
 ### Limitations and common mistakes
 
 Regression does not establish causality. Check functional form, independence, residual variance, residual distribution when inference matters, influential observations, collinearity, encoding choices, and extrapolation range. High R² alone does not validate the model.
 
 ### AI Assistant availability
 
-`correlation_matrix`, `simple_linear_regression`, `multiple_linear_regression` and `multiple_regression_selection` (the selection of the columns among candidates) are executable. Predictors or candidates and response must be named; the assistant never claims causality.
+The registry includes `correlation_matrix`, `simple_linear_regression`, `multiple_linear_regression`, `multiple_regression_selection`, `logistic_regression` and `logistic_regression_selection`. Specify the response and predictors or candidates, plus the event value for binary logistic regression. These methods describe associations.
 
 ### What the assistant reads from the figures
 
@@ -468,7 +481,7 @@ One conversational assistant, answering in your language. It explains statistica
 
 ### What it can run
 
-Forty-one registered capabilities with typed contracts: descriptive and data-quality summaries, IQR outliers, normality (Shapiro-Wilk, Anderson-Darling), t-tests, Mann-Whitney, Wilcoxon, proportion tests (from counts or from the dataset), one- and two-way ANOVA, correlation, simple and multiple regression, multiple regression with selection of the columns, Pareto, I-MR, Xbar-R, P and C charts, normal capability, Cause & Effect matrix and FMEA (tables from the **Structured data** panel), DOE design and analysis, and six exploratory charts (read in words: sections 03–07, 09, 10, 12, 13). A method the application does not implement (e.g. CUSUM/EWMA or logistic regression) is explained and declared not available here, never replaced or simulated.
+There are 44 registered capabilities with typed contracts. They cover descriptive and data-quality summaries, IQR outliers, normality (Shapiro-Wilk, Anderson-Darling), t-tests, Mann-Whitney, Wilcoxon, proportion tests (from counts or the dataset), chi-square independence, one- and two-way ANOVA, correlation, simple and multiple linear regression, binary logistic regression, selection of columns for linear and logistic regression, Pareto, I-MR, Xbar-R, P and C charts, normal capability, Cause & Effect matrix and FMEA (tables from the **Structured data** panel), DOE design and analysis, and six exploratory charts (see sections 03–07, 09, 10, 12 and 13). For methods outside the registry, such as CUSUM and EWMA, the assistant can explain the method and state its availability.
 
 ### How a request is handled
 
@@ -652,7 +665,7 @@ Every result of the assessment is under the delivery with its panel and **Add to
 - One measure (or a before/after pair) and at most 30 possible causes; a column with more than ten groups is not compared.
 - Not done here: experiments (DOE), priorities with FMEA.
 - Several columns together, with a **provisional criterion that will change**: a multiple regression on the candidate columns the assistant chooses (numeric, or by groups up to ten). The full model when it can be estimated with its residuals and every variance inflation factor, otherwise forward selection: at each step the column with the lowest p-value enters if it is below 5% divided by the number of candidates, and the model is estimated again. The p-value of a column is that of the partial F test of all its terms (the model with and without it, on the same rows), a method of the application, not of the course material. Each column holds, does not hold, or cannot be separated from another; a column left out is not a column without effect, and two columns that count only together can stay out. It is read with its own threshold. A column refused alone (not estimable), no estimable model, and the limit of 10 columns per model are stated with the reason.
-- When a method the application does not have would have been needed, the delivery says so, without replacing it: measurement system study (Gage R&R), run tests on the chart over time, Multi-Vari chart, comparison of two variances, capability on transformed data, charts for rare events, shares among more than a pair of groups, comparisons of defect counts, medians among more than a pair of groups or against a reference, logistic regression.
+- The delivery states limits of the methods available to the assessment. Examples include Gage R&R, run tests on a chart over time, Multi-Vari charts, comparisons of variances, capability on transformed data, charts for rare events, comparisons of defect counts, and comparisons of medians among more than two groups or against a reference. Chi-square independence and logistic regression are available on manual pages 05 and 07.
 
 ### What the model receives
 

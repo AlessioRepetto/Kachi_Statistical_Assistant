@@ -9,6 +9,7 @@ import pandas as pd
 from src.agent.checks_basic import converted_pairs, error, result
 from src.agent.counts import outcome_counts
 from src.agent.schemas import Issue, IssueCode, ValidationResult
+from src.stats.hypothesis_tests import chi_square_counts
 
 
 def _clean(series: pd.Series) -> pd.Series:
@@ -184,3 +185,13 @@ def two_proportion_dataset_checks(data: pd.DataFrame, arguments: dict[str, Any])
                 + _missing_outcome_warning(group_b, outcome_col, "Group B: ")
                 + _approximation_warnings(sa, na, "Group A: ") + _approximation_warnings(sb, nb, "Group B: "))
     return result([], warnings)
+
+
+def chi_square_dataset_checks(data: pd.DataFrame, arguments: dict[str, Any]) -> ValidationResult:
+    from src.agent.checks_models import MAX_LEVELS
+
+    try:
+        chi_square_counts(data, arguments["row_col"], arguments["col_col"], MAX_LEVELS)
+    except ValueError as exc:
+        return result([error(IssueCode.NOT_ESTIMABLE, "row_col", str(exc))])
+    return result()

@@ -358,7 +358,7 @@ def interpretation(sel: Selection, rows: int, groups: list[str], two_values: boo
         out.append(f"Numeric columns read by groups (one term per group against the reference group): {_names(groups)}.")
     if two_values:
         out.append(f"'{sel.y}' has two values: every model is a linear regression on 0/1, so a coefficient is a "
-                   "difference of share; a logistic regression is not available yet.")
+                   "difference of share. Use logistic regression to model the odds of a binary event.")
     if sel.final is not None:
         n = sel.final.metrics["n"]
         out.append(f"The final model uses {n} of the {rows} rows ({rows - n} left out for missing or non-numeric "

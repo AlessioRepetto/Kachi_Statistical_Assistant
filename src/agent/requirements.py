@@ -62,6 +62,8 @@ OPERATION_ESTIMAND: dict[str, Estimand] = {
     "plot_correlation_heatmap": Estimand.NUMERIC_ASSOCIATION, "fit_simple_regression": Estimand.NUMERIC_ASSOCIATION,
     "fit_multiple_regression": Estimand.MODEL_RELATIONSHIP, "analyze_two_factor_anova": Estimand.MODEL_RELATIONSHIP,
     "select_regression_columns": Estimand.MODEL_RELATIONSHIP,
+    "test_categorical_independence": Estimand.GROUP_DISTRIBUTION_DIFFERENCE,
+    "fit_logistic_regression": Estimand.MODEL_RELATIONSHIP, "select_logistic_columns": Estimand.MODEL_RELATIONSHIP,
     "assess_process_stability": Estimand.TEMPORAL_STABILITY, "rank_category_contributions": Estimand.PRIORITY_RANKING,
     "test_one_proportion_counts": Estimand.EVENT_PROPORTION, "test_one_proportion_dataset": Estimand.EVENT_PROPORTION,
 }
