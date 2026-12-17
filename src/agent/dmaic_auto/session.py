@@ -504,6 +504,11 @@ def _same_order(source: str, translation: str, columns: list[str]) -> bool:
     value never ends up beside the word of another; and each number keeps its own sign and percent sign, so two signs
     cannot change place between two numbers nor a percent sign be lost or moved (a decimal point may be a comma, a
     space may come before the percent sign)."""
+    # a column name counts as a name only where the text writes it bare: a word of the translation equal to a column
+    # name the text writes only between backticks is a word of its language («Schicht» → «shift», for `shift`; live
+    # check of 17/12), never a name moved or added; the names between backticks are compared as they are
+    bare = NAMED.sub(" ", source)
+    columns = [name for name in columns if re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", bare)]
     first, second = _anchors(source, columns), _anchors(translation, columns)
     if len(first) != len(second):
         return False
@@ -662,13 +667,25 @@ def _wrong_language(model, tag: str, cores: list[str], columns: list[str]) -> li
             if read[number].mixed or _primary(read[number].language) != _primary(tag)]
 
 
+def _pointed(text: str) -> str:
+    """The text with each number written with a decimal comma written with a decimal point, in the cases `_comma_form`
+    writes a comma (not exactly three digits after it, or nothing but 0 before it): «10,02 %» becomes «10.02 %», «4,29e-17»
+    «4.29e-17», «10,375» stays. The checks of a translation compare its numbers with an English text, whose decimal mark is
+    a point; a paragraph to recover is not English, and its correct translation into English, with «10.02%», was refused
+    (live check of 17/12 on the delivery of the user: three correct translations refused three times out of three)."""
+    def one(match):
+        whole, part = match.group(1), match.group(2)
+        return f"{whole}.{part}" if _comma_form(f"{whole}.{part}") else match.group(0)
+    return re.sub(r"(?<![\d.,])(\d+),(\d+)(?![\d]|[.,]\d)", one, text)
+
+
 def _recovered(model, tag: str, cores: list[str], columns: list[str]) -> tuple[dict[str, str], bool]:
     """The paragraphs written again in the language `tag`, with one call: each with its quantitative relations as
     marks and the words of the relations as models in the same request, its names, quotations and column names as
     slots (as in `_composed`, T1); one is used only when the marks, names and numbers come back in the same order and
     the checks of `kept` and `strict_kept` pass, otherwise the paragraph stays as it was. Returns them and whether the
     call answered."""
-    plans = [(core, *_marked(core)) for core in cores]
+    plans = [(core, *_marked(_pointed(core))) for core in cores]  # its numbers with a decimal point (`_pointed`)
     templates = list(dict.fromkeys(template for _, _, spans in plans for template, _, _ in spans if template))
     texts = [marked for _, marked, _ in plans] + templates
     slotted = [_slotted(text, columns) for text in texts]
@@ -692,7 +709,7 @@ def _recovered(model, tag: str, cores: list[str], columns: list[str]) -> tuple[d
         values = [_local(whole, comma) if template is None else _filled(back.get(template), parts, comma)
                   for template, parts, whole in spans]
         result = _unmarked(marked, translation, values, columns)
-        if result is not None and strict_kept(core, result) and kept(core, result, columns):
+        if result is not None and strict_kept(_pointed(core), result) and kept(_pointed(core), result, columns):
             out[core] = result
     return out, True
 

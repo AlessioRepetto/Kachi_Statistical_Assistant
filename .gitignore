@@ -10,6 +10,7 @@
 !/README.md
 !/LICENSE
 !/examples/
+!/assets/
 !/.env.example
 
 # Secrets, in any folder: the real configuration and any variant of it, keys and certificates.

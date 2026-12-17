@@ -6,6 +6,34 @@ Kachi is a Python/Streamlit application for process improvement and quality work
 
 The complete documentation of every page is in [USER_GUIDE.md](USER_GUIDE.md), also available on the **User Guide** page of the application.
 
+## Screenshots
+
+All pictures use `examples/precision_manufacturing.csv`.
+
+**Home**: the areas of the application, with every page in the side menu.
+
+![Home page](assets/home.png)
+
+**Graphical Analysis**: a histogram of `material_hardness` and a box plot of `vibration_level` by `machine_id`.
+
+![Histogram](assets/histogram.png)
+
+![Box plot](assets/box_plot.png)
+
+**ANOVA**: a two-way ANOVA of `vibration_level` by `machine_id` and `shift`, with its main-effect charts.
+
+![Two-way ANOVA](assets/anova.png)
+
+**AI Assistant**: a methodological question about FMEA, then a Pareto analysis run on the loaded data, ready to add to the report.
+
+![AI Assistant chat](assets/ai_assistant_chat.png)
+
+**Report**: the analyses collected in the Report Builder, with the executive summary, and the preview of the HTML report.
+
+![Report Builder](assets/report_builder.png)
+
+![HTML report preview](assets/report_preview.png)
+
 ## Features
 
 Manual pages, working on the dataset you upload:
@@ -101,6 +129,8 @@ Every statistical number is computed by the application's Python functions, neve
 ## Example datasets
 
 The `examples/` folder contains synthetic data for continuous processes, defects, control charts, capability, planning tools and DOE.
+
+`precision_manufacturing.csv` (6,000 synthetic parts from four machines on two lines and three shifts, with a yes/no `nonconforming` outcome, a numeric `dimensional_deviation` and the time of production) suits the AI Assistant and the Statistical Assessment, as well as the chi-square test and logistic regression. A question to start an assessment: *Which conditions are related to nonconforming parts?*
 
 ## Methodological note
 
