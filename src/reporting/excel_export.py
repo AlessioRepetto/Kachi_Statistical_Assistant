@@ -45,7 +45,7 @@ def export_report_tables_to_excel(items: list[dict[str, Any]], project_metadata:
 
     with pd.ExcelWriter(output, engine="xlsxwriter") as writer:
         summary_rows = [
-            {"field": "title", "value": metadata.get("title", "Six Sigma Analysis Report")},
+            {"field": "title", "value": metadata.get("title", "Statistical Analysis Report")},
             {"field": "project_name", "value": metadata.get("project_name", "")},
             {"field": "author", "value": metadata.get("author", "")},
             {"field": "dataset_name", "value": metadata.get("dataset_name", "")},

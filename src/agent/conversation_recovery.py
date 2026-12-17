@@ -11,6 +11,7 @@ import unicodedata
 from typing import Any
 
 from src.agent.application_guide import GUIDE_TOPICS
+from src.agent import summary_table
 from src.agent.capability_registry import get_capability
 from src.agent.clarification import describe_arguments
 from src.agent.conversation_tools import MAX_STEPS, calls_to_plan
@@ -26,11 +27,14 @@ CORRECTION_SIMILARITY = 0.85
 
 class PlanEnvelopeError(ValueError):
     """The model's calls cannot form one batch: the message is a question for the user, `recognised` the valid calls
-    kept as an unexecuted proposal."""
+    kept as an unexecuted proposal (never in the conducted Statistical Assessment, which has no buttons). `rejected`:
+    each call that is not valid on its own, with its reason; `reason`: why the whole request is not valid."""
 
-    def __init__(self, message: str, recognised: list[dict[str, Any]]) -> None:
+    def __init__(self, message: str, recognised: list[dict[str, Any]], rejected: list[dict[str, Any]] | None = None,
+                 reason: str = "") -> None:
         super().__init__(message)
         self.message, self.recognised = message, recognised
+        self.rejected, self.reason = list(rejected or []), reason
 
 
 def normalize_phrase(text: str) -> str:
@@ -49,29 +53,67 @@ def _readable(calls: list[dict[str, Any]]) -> str:
     return "\n".join(rows)
 
 
-def envelope_error(calls: list[dict[str, Any]], visible: list[str]) -> PlanEnvelopeError:
-    """Targeted question when the calls cannot form one batch: too many calculations, or mixed/invalid calls."""
+def _why(call: Any, visible: list[str], error: Exception) -> str:
+    """Why one call is not valid on its own: not an analysis, not one of the analyses offered, parameters outside its
+    contract (named), or the check's own message."""
+    name = call.get("name") if isinstance(call, dict) else None
+    capability = get_capability(name) if isinstance(name, str) else None
+    if capability is None:
+        return "not an analysis of the application"
+    if name not in visible:
+        return "not among the analyses of this step"
+    extra = sorted(set(call.get("args") or {}) - {spec.name for spec in capability.parameters}
+                   - {"_execute", "columns", summary_table.FIELD, summary_table.LABEL_FIELD})
+    if extra:
+        return "parameters outside the contract of the analysis: " + ", ".join(extra)
+    return str(error)
+
+
+def envelope_error(calls: list[dict[str, Any]], visible: list[str], *, conducted: bool = False,
+                   reason: str = "") -> PlanEnvelopeError:
+    """Targeted question when the calls cannot form one batch: too many calculations, or mixed/invalid calls.
+    `conducted`: the Statistical Assessment conducted for the person (plan A, B, D, G, block 2, §2.2): no buttons and
+    no proposal kept; the message names each call that is not valid and the others, not run because the whole request
+    is refused. `reason`: the error of the whole request."""
     analytical = [call for call in calls if isinstance(call, dict) and get_capability(call.get("name")) is not None]
     if len(calls) > MAX_STEPS:
         return PlanEnvelopeError(
             f"The request involves {len(calls)} calculations: in one message I run at most {MAX_STEPS} and I do not choose "
             "which ones to keep. Specify which to run first; we will do the others later. No calculation was "
             "run." + ("\nCalculations requested:\n" + _readable(analytical) if analytical else ""), [])
-    recognised = []
-    for call in analytical:
+    recognised, rejected = [], []
+    for call in calls:
+        if call not in analytical:
+            rejected.append({"name": call.get("name") if isinstance(call, dict) else None, "args": {},
+                             "reason": _why(call, visible, ValueError(""))})
+            continue
         candidate = {**call, "args": {**(call.get("args") or {}), "_execute": False}}
         try:
             calls_to_plan([candidate], visible)
-        except ValueError:
+        except ValueError as error:
+            rejected.append({"name": call.get("name"),
+                             "args": {key: value for key, value in (call.get("args") or {}).items()
+                                      if key not in ("_execute", "_user_language")},
+                             "reason": _why(call, visible, error)})
             continue
         recognised.append(candidate)
     message = "I could not prepare the calculations consistently: no calculation was run."
+    if conducted:  # no buttons, nothing kept: what was not valid and what did not run because of it
+        if rejected:
+            message += "\nNot valid in this request:\n" + "\n".join(
+                f"- {item['name']}: {item['reason']}" for item in rejected)
+        elif reason:
+            message += f"\nThe request as a whole is not valid: {reason}"
+        if recognised:
+            message += "\nNot run, because the whole request is refused:\n" + _readable(recognised)
+        message += "\nThe request can be asked again, corrected."
+        return PlanEnvelopeError(message, recognised, rejected, reason)  # never kept as a proposal there
     if recognised:
         message += ("\nI recognized these calculations, not yet run:\n" + _readable(recognised)
                     + "\nYou can run them with the buttons below or correct the request.")
     else:
         message += " Tell me which analysis you want to run and on which columns."
-    return PlanEnvelopeError(message, recognised)
+    return PlanEnvelopeError(message, recognised, rejected, reason)
 
 
 def _within(words: list[str], part: list[str]) -> bool:

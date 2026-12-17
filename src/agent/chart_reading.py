@@ -739,8 +739,10 @@ def capability_sentences(spec: dict[str, Any], n: int, estimated_dpmo: float, ta
             sentences.append("The mean lies exactly at the centre of the specification limits.")
         else:
             side = "above" if offset_sd > 0 else "below"
+            width = ("" if offset_pct is None else f" (a distance equal to {fmt(abs(offset_pct))}% of the tolerance "
+                     "width, the distance between the two limits)")
             sentences.append(f"The mean lies {fmt(abs(offset_sd))} standard deviations {side} the centre of the "
-                             f"specification limits ({fmt(abs(offset_pct))}% of the tolerance), towards the "
+                             f"specification limits{width}, towards the "
                              f"{'upper' if offset_sd > 0 else 'lower'} limit.")
     return sentences
 

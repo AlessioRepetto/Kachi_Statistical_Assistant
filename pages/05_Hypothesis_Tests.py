@@ -27,7 +27,7 @@ initialize_report_state()
 st.title("05 — Hypothesis Tests")
 st.markdown(
     """
-    Main statistical tests for typical Lean Six Sigma comparisons. 
+    Main statistical tests for typical process-improvement comparisons. 
     Compare means or proportions, run paired or rank-based tests, or test independence between categories.
     """
 )

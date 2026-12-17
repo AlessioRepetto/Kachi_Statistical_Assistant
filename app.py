@@ -7,10 +7,10 @@ st.set_page_config(
 )
 
 st.title("Kachi")
-st.subheader("Statistical analysis for Lean Six Sigma.")
+st.subheader("Statistical process Analysis.")
 st.caption("Guided process analysis, quality tools, experimental design, reporting, and a controlled AI assistant.")
 
-st.markdown("Lean Six Sigma analysis with a guided interface, without requiring notebooks or code.")
+st.markdown("Guided statistical analysis for process improvement, with no notebooks or code required.")
 
 guide_col, upload_col, assistant_col = st.columns(3)
 with guide_col:

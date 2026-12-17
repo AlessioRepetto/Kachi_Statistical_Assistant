@@ -8,7 +8,7 @@ import streamlit as st
 
 
 DEFAULT_METADATA = {
-    "title": "Six Sigma Analysis Report",
+    "title": "Statistical Analysis Report",
     "project_name": "",
     "author": "",
     "dataset_name": "",

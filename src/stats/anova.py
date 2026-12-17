@@ -6,6 +6,8 @@ import statsmodels.api as sm
 from statsmodels.formula.api import ols
 from statsmodels.stats.multicomp import pairwise_tukeyhsd
 
+from src.utils.compared_numbers import against, apart
+
 
 def _clean_anova_data(data: pd.DataFrame, y_col: str, factor_cols: list[str]) -> pd.DataFrame:
     cols = [y_col] + factor_cols
@@ -34,6 +36,19 @@ def group_summary(data: pd.DataFrame, y_col: str, group_col: str) -> pd.DataFram
     )
 
 
+def tukey_frame(tukey) -> pd.DataFrame:
+    """The pairs of a Tukey HSD result with the values as computed. The summary table of statsmodels rounds them to four
+    decimals, which can turn a significant difference into 0 with an interval from 0 to 0: it is used only for display.
+    meandiff is the mean of group2 minus the mean of group1, as in that table."""
+    first, second = tukey._multicomp.pairindices
+    groups = tukey.groupsunique
+    return pd.DataFrame({
+        "group1": groups[first], "group2": groups[second],
+        "meandiff": np.asarray(tukey.meandiffs, dtype=float), "p-adj": np.asarray(tukey.pvalues, dtype=float),
+        "lower": np.asarray(tukey.confint, dtype=float)[:, 0], "upper": np.asarray(tukey.confint, dtype=float)[:, 1],
+        "reject": np.asarray(tukey.reject, dtype=bool)})
+
+
 def run_one_way_anova(data: pd.DataFrame, y_col: str, group_col: str, alpha: float = 0.05) -> dict:
     df = _clean_anova_data(data, y_col, [group_col]).rename(columns={y_col: "y", group_col: "group"})
     if df["group"].nunique() < 2:
@@ -47,7 +62,7 @@ def run_one_way_anova(data: pd.DataFrame, y_col: str, group_col: str, alpha: flo
     p_value = float(anova_table.loc["C(group)", "PR(>F)"])
 
     tukey = pairwise_tukeyhsd(endog=df["y"], groups=df["group"], alpha=alpha)
-    tukey_df = pd.DataFrame(data=tukey._results_table.data[1:], columns=tukey._results_table.data[0])
+    tukey_df = tukey_frame(tukey)
 
     residuals = pd.Series(model.resid, name="residuals")
     fitted = pd.Series(model.fittedvalues, name="fitted")
@@ -120,14 +135,15 @@ def run_two_way_anova(
 def interpret_one_way_anova(result: dict) -> str:
     p = result["p_value"]
     alpha = result["alpha"]
+    shown, level = apart(p, alpha, 4)  # never two values that read the same with opposite decisions
     if p < alpha:
         return (
-            f"The ANOVA p-value is {p:.4g}, below alpha={alpha:.3g}. "
+            f"The ANOVA p-value is {shown}, below alpha={level}. "
             "There is statistical evidence that at least one group has a mean different from the others. "
             "See the Tukey post-hoc test to identify which pairs of groups differ."
         )
     return (
-        f"The ANOVA p-value is {p:.4g}, not below alpha={alpha:.3g}. "
+        f"The ANOVA p-value is {shown}, not below alpha={level}. "
         "There is not enough statistical evidence to conclude that the group means differ."
     )
 
@@ -135,8 +151,9 @@ def interpret_one_way_anova(result: dict) -> str:
 INTERACTION_TERM = "C(factor_a):C(factor_b)"
 
 
-def _p_text(p: float) -> str:
-    return "p < 0.001" if p < 0.001 else f"p = {p:.3g}"
+def _p_text(p: float, alpha: float) -> str:
+    """The p-value of a term whose decision was taken at `alpha`: never written so that it reads the same as alpha."""
+    return "p < 0.001" if p < 0.001 < alpha else f"p = {against(p, alpha, 3)}"
 
 
 def interpret_two_way_anova(result: dict) -> str:
@@ -154,7 +171,7 @@ def interpret_two_way_anova(result: dict) -> str:
         if term == INTERACTION_TERM:
             interaction = bool(p < alpha) if pd.notna(p) else None
         outcomes.append(f"{labels.get(term, term)} "
-                        + (f"{'significant' if p < alpha else 'not significant'} ({_p_text(float(p))})"
+                        + (f"{'significant' if p < alpha else 'not significant'} ({_p_text(float(p), alpha)})"
                            if pd.notna(p) else "not tested (no p-value)"))
     text = "Test of each term at the chosen level: " + "; ".join(outcomes)
     if INTERACTION_TERM not in set(result["anova_table"]["term"].astype(str)):

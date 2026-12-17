@@ -1,8 +1,8 @@
 # Kachi
 
-*Statistical analysis for Lean Six Sigma.*
+*Statistical process Analysis.*
 
-Kachi is a Python/Streamlit application for Lean Six Sigma work: guided pages for statistical analysis, quality tools, design of experiments and reporting, plus an AI Assistant that explains, guides and runs the same analyses on your data. No notebooks or code are needed. It is meant as an accessible alternative to common statistical analysis software, not as a replacement for expert methodological judgement.
+Kachi is a Python/Streamlit application for process improvement and quality work: guided pages for statistical analysis, quality tools, design of experiments and reporting, plus an AI Assistant that explains, guides and runs the same analyses on your data. No notebooks or code are needed. It is meant as an accessible alternative to common statistical analysis software, not as a replacement for expert methodological judgement.
 
 The complete documentation of every page is in [USER_GUIDE.md](USER_GUIDE.md), also available on the **User Guide** page of the application.
 

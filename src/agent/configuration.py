@@ -17,6 +17,7 @@ from src.agent.llm_factory import LLMConfigurationError, load_llm_settings
 # Only these keys are written by the form; other lines of .env (an old workflow switch included) are kept.
 CONFIG_KEYS = ("LLM_PROVIDER", "LLM_MODEL", "LLM_API_KEY", "LLM_BASE_URL", "LLM_TEMPERATURE")
 BETA_TEST_KEY = "BETA_TEST_CONVERSATION_ENABLED"
+ASSESSMENT_DIALOGUE_KEY = "ASSESSMENT_SHOW_INTERNAL_DIALOGUE"
 
 
 def configuration_values() -> dict[str, str]:
@@ -28,6 +29,14 @@ def beta_test_conversation_enabled() -> bool:
     """Debug panels of the assistant page are shown only for the exact value `true`."""
     llm_factory.load_dotenv(dotenv_path=llm_factory.ENV_PATH, override=False)
     return os.environ.get(BETA_TEST_KEY) == "true"
+
+
+def assessment_dialogue_shown() -> bool:
+    """The Statistical Assessment's internal dialogue (the questions to the chat and its answers, after the confirmation
+    of Define) is shown only for the value `true`, in any case; absent, empty, `false` or any other value hides it. Only
+    the drawing of the page: the messages stay in the session, the models receive the same."""
+    llm_factory.load_dotenv(dotenv_path=llm_factory.ENV_PATH, override=False)
+    return os.environ.get(ASSESSMENT_DIALOGUE_KEY, "").strip().lower() == "true"
 
 
 def write_env_values(path: Path, values: Mapping[str, str]) -> None:

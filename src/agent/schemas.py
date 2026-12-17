@@ -84,6 +84,9 @@ class IssueCode(str, Enum):
     METHOD_CAUTION = "METHOD_CAUTION"
     PLAN_LIMIT = "PLAN_LIMIT"
     CRITERION_NEEDED = "CRITERION_NEEDED"
+    # an analysis of the Statistical Assessment that reads columns or a population other than those of the question
+    # asked (plan A, B, D, G, block 2, second review, V2): an error of the request, never a limit of the data
+    NOT_PERTINENT = "NOT_PERTINENT"
     ROLE_NEEDED = "ROLE_NEEDED"
 
 

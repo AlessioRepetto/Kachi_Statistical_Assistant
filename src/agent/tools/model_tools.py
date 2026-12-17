@@ -83,12 +83,16 @@ def one_way_anova_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentTo
         tables_as_records={"anova_table": frame_records(table), "group_summary": frame_records(result["group_summary"]),
                            "tukey_table": frame_records(result["tukey_table"]), **tables},
         null_reasons=nulls(metrics, {**GROUP_NULLS, **RESIDUAL_NULLS}),
-        deterministic_interpretation=with_reading(interpret_one_way_anova(result) + ANOVA_ASSUMPTIONS
+        deterministic_interpretation=with_reading(interpret_one_way_anova(result) + ANOVA_ASSUMPTIONS + TUKEY_NOTE
                                                   + (TRUE_FALSE_NOTE.format(column=y_col) if true_false else ""),
                                                   figure["sentences"] + residual["sentences"]),
         artifacts={"result": result, "preview": data[[y_col, group_col]].dropna(), "y_col": y_col,
                    "group_col": group_col},
     )
+
+
+TUKEY_NOTE = (" In the Tukey table of the pairs of groups, meandiff is the mean of group2 minus the mean of group1, "
+              "and lower and upper are the ends of its confidence interval.")
 
 
 def two_way_anova_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentToolResult:

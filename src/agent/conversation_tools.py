@@ -32,6 +32,10 @@ from src.agent.word_edges import named
 
 MAX_STEPS = 5
 MAX_VISIBLE = 10
+# characters of one user-guide section a consultation shows: it follows the longest section, which grows with what the
+# application does (8,000 until the readings of the selection were added to the guide of the assessment; 8,100 until
+# the internal dialogue of the assessment was hidden, 17 December 2026)
+GUIDE_SECTION_CHARS = 9000
 CONSULT = "consult_reference"
 # The language the user writes in, declared by the model in every analysis call (user decisions 2.24 and 2.10 of
 # LANGUAGE_INDEPENDENCE_PLAN.md, 2026-10-27): never a calculation parameter, removed by Python before validation.
@@ -109,13 +113,15 @@ def parameter_schema(spec) -> dict[str, Any]:
     return schema
 
 
-def capability_tool(capability, *, summary: bool = True) -> dict[str, Any]:
+def capability_tool(capability, *, summary: bool = True, execute: str | None = None) -> dict[str, Any]:
     """Describe one registered calculation with explicit propose/execute intent.
 
     Arguments remain untrusted and pass every registry gate before execution.
     A proposal performs no calculation. Dataset/table objects are supplied locally,
     never by the model. The return contains only validated results or precise issues.
     `summary` False leaves out the summary table parameter (the control charts of the Statistical Assessment).
+    `execute`: the description of `_execute` where it means something else (the conducted Statistical Assessment, where
+    every call is a request to run it); None keeps the description of the conversation.
     """
     properties = {spec.name: parameter_schema(spec) for spec in capability.parameters}
     if "alternative" in properties and (meaning := alternative_description(capability.id)):
@@ -125,7 +131,7 @@ def capability_tool(capability, *, summary: bool = True) -> dict[str, Any]:
                                  "description": "Only explicitly chosen columns; omit for the whole dataset."}
     if summary and capability.id in summary_table.TOOLS:
         properties[summary_table.FIELD] = json.loads(json.dumps(summary_table.SCHEMA))
-    properties["_execute"] = {"type": "boolean", "description":
+    properties["_execute"] = {"type": "boolean", "description": execute or
                              "true only for a calculation requested by the user; false to propose a plan without running it."}
     properties[USER_LANGUAGE] = dict(USER_LANGUAGE_SCHEMA)
     note = USAGE_NOTES.get(capability.id)
@@ -199,7 +205,7 @@ def consult_reference(arguments: dict[str, Any]) -> tuple[dict, list[str]]:
     phases = list(dict.fromkeys(item for item in phases if item not in unknown["dmaic_ids"]))
     exposed = list(dict.fromkeys([*ids, *(tool for item in phases for tool in SECTION_TOOLS[item])]))[:MAX_VISIBLE]
     reference = {"capabilities": [{**get_capability(item).prompt_summary(), "returns": returns_of(item)} for item in exposed],
-                 "guide": {item: AVAILABILITY_SECTION.sub("", "\n" + sections[item])[:8000] for item in topics},
+                 "guide": {item: AVAILABILITY_SECTION.sub("", "\n" + sections[item])[:GUIDE_SECTION_CHARS] for item in topics},
                  "methods": [{"id": item, "meaning": OPERATION_REGISTRY[item].meaning,
                               "requirements": OPERATION_REGISTRY[item].requirements,
                               "limits": OPERATION_REGISTRY[item].limits} for item in operations],

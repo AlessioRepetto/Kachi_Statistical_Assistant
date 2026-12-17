@@ -11,7 +11,7 @@ from typing import Any, Literal
 
 import pandas as pd
 from langchain_core.messages import HumanMessage, SystemMessage
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
 from src.agent.conversation import with_known_language
 from src.agent.conversation_actions import quoted_request
@@ -46,6 +46,20 @@ class RoleProposal(BaseModel):
         return "" if value is None else value
 
 
+def _valid_roles(value):
+    """The items of a list of roles are read one by one: an invalid item (a missing or a renamed field) is dropped, not
+    the whole answer; its column keeps the role already proposed (`fill`) or Python's (`merged_roles`)."""
+    if not isinstance(value, list):
+        return value
+    kept = []
+    for item in value:
+        try:
+            kept.append(RoleProposal.model_validate(item))
+        except ValidationError:
+            pass
+    return kept
+
+
 class Questions(BaseModel):
     """The first exchange: the language of the first message, the questions, a role for every column."""
     model_config = ConfigDict(extra="forbid")
@@ -53,6 +67,8 @@ class Questions(BaseModel):
     language: str
     questions: list[str]
     roles: list[RoleProposal]
+
+    _roles_one_by_one = field_validator("roles", mode="before")(_valid_roles)
 
 
 class Link(BaseModel):
@@ -90,6 +106,8 @@ class Filled(BaseModel):
     order_quote: str
     reliability: Literal[RELIABILITY]
     reliability_quote: str
+    # before the hypothesis's words, so the model classifies first: only `precise` keeps them (never stored)
+    hypothesis_status: Literal["precise", "none", "not_said"] | None = None
     cause_text: str
     cause_col: str
     solution: str
@@ -105,7 +123,7 @@ class Filled(BaseModel):
     spec_quote: str
     no_defect_col: str
     no_defect_value: str
-    no_defect_quote: str
+    no_defect_quote: str = ""  # used only with a value, and only when the person's words confirm it
     long_pairs: str
     inadequate_part: str
     change: str
@@ -119,6 +137,14 @@ class Filled(BaseModel):
     # PIANO_PERIODO_DI_RIFERIMENTO: the unit of time the person said, with their words; kept only with them
     period: Literal["", *PERIOD_PARTS] = ""
     period_quote: str = ""
+
+    _roles_one_by_one = field_validator("roles", mode="before")(_valid_roles)
+
+    @field_validator("hypothesis_status", mode="before")
+    @classmethod
+    def _unknown_status(cls, value):
+        """A value outside the three is read as missing, not as an error of the whole sheet (as the roles)."""
+        return value if value in ("precise", "none", "not_said") else None
 
 
 @dataclass
@@ -285,8 +311,13 @@ def fill(opening: Opening, answers: list[str], note: str, data: pd.DataFrame,
         log.append(f"sheet not available: {type(error).__name__}")
         return Sheet(opening.language, messages, columns={c: Column("not_used") for c in columns},
                      context=context_of(opening, answers, note, [], columns, log)), log, {}
+    proposed = {p.column for p in filled.roles}  # a column without a valid item keeps the role proposed before
+    filled = filled.model_copy(update={"roles": [*filled.roles, *(
+        RoleProposal(column=row["column"], role=row["role"], reason=row["reason"], modifiable=row["modifiable"],
+                     reading=row["reading"] or "") for row in opening.table if row["column"] not in proposed)]})
     causes = {row["column"]: row for row in opening.table if row["role"] == "cause"}  # proposed with the questions
     sheet = checked(filled, opening.language, messages, data, columns, log, causes)
+    filled, sheet = hypothesis_kept(filled, sheet, log)
     context = context_of(opening, answers, note, filled.links, columns, log)
     if earlier is not None:
         context = replace(context, answers=tuple(old if old.answer == new.answer else new
@@ -303,6 +334,19 @@ def fill(opening: Opening, answers: list[str], note: str, data: pd.DataFrame,
             sheet = _not_lost(sheet, previous)
     sheet = replace(sheet, context=context)
     return sheet, log, not_read(filled, sheet)
+
+
+def hypothesis_kept(filled: Filled, sheet: Sheet, log: list[str]) -> tuple[Filled, Sheet]:
+    """The person's hypothesis stays only when the model read a precise one (`hypothesis_status`), after the checks of
+    its words and column. `none` or `not_said`: the model itself says it is no hypothesis, so its text is dropped also
+    from what the box shows as not read. Status missing: the sheet keeps no hypothesis, but the model's text stays in
+    the box as not read, so the person sees it and can give it."""
+    if filled.hypothesis_status == "precise" or not (filled.cause_text.strip() or filled.cause_col.strip()):
+        return filled, sheet
+    log.append(f"hypothesis status {filled.hypothesis_status or 'missing'}: cause {filled.cause_text!r} not kept")
+    if filled.hypothesis_status is not None:
+        filled = filled.model_copy(update={"cause_text": "", "cause_col": ""})
+    return filled, replace(sheet, cause_text="", cause_col=None)
 
 
 def _current_measure_fields(candidate, sheet, previous, changed):

@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from src.utils.compared_numbers import apart
+
 
 def _clean_numeric(series: pd.Series) -> pd.Series:
     """Return a numeric series without missing/infinite values."""
@@ -126,14 +128,15 @@ def interpret_normality_result(test_result: dict, summary: dict) -> str:
         return "There is not enough data to assess normality."
 
     parts = []
+    shown, level = apart(p, alpha, 4)  # never two values that read the same with opposite decisions
     if p < alpha:
         parts.append(
-            f"The Shapiro-Wilk test has p-value = {p:.4g}, below alpha = {alpha:.3g}: "
+            f"The Shapiro-Wilk test has p-value = {shown}, below alpha = {level}: "
             "the hypothesis of normality is rejected."
         )
     else:
         parts.append(
-            f"The Shapiro-Wilk test has p-value = {p:.4g}, not below alpha = {alpha:.3g}: "
+            f"The Shapiro-Wilk test has p-value = {shown}, not below alpha = {level}: "
             "there is not enough statistical evidence to reject normality."
         )
 

@@ -945,6 +945,8 @@ def selection_fields(c) -> dict:
                "terms": sel.get("terms", {}).get(name), "reading": r["reading"].replace("_", " "),
                **({"not separable from": [source(z) for z in r["from"]]} if "from" in r else {}),
                **({"refused because": r["reason"]} if r["reading"] == "not_estimable" else {}),
+               **({"reason": r["reason"]} if r["reading"] in ("not_separable", "no_additional_evidence", "not_tested")
+                  and r.get("reason") else {}),
                "p_value_alone": None if r["p_value_alone"] is None else _value(r["p_value_alone"])}
         if len(found) == 1:
             row |= {"coefficient": num(found[0]["coefficient"]), **bounds(found[0]["ci_low"], found[0]["ci_high"])}
@@ -1392,11 +1394,16 @@ def _multiple_lines(project: Project, c: Closed, f: dict) -> list[tuple[str, str
     out = [(f"multiple:{c.item.column}", head + (" " + T.WHAT["exploratory"] if f.get("exploratory") else ""))]
     for r in f["columns"]:
         alone, in_model, coef = p_text(r["p_value_alone"]), r.get("p_value_in_model"), _coefficient(r)
+        why = f" ({r['reason']})" if r.get("reason") else ""
         if r["reading"] == "holds":
             text = T.LINES["multiple.holds"].format(col=r["column"], pa=alone, pm=p_text(in_model), coef=coef)
-        elif r["reading"] == "not separable":
+        elif r["reading"] == "not separable":  # with the reason the tool recorded (the VIF limit and its value)
             text = T.LINES["multiple.not_separable"].format(col=r["column"], others=cols(r["not separable from"]),
-                                                            pa=alone, coef=coef)
+                                                            pa=alone, coef=coef, reason=why)
+        elif r["reading"] == "no additional evidence":  # never said as «does not hold»: a different reading
+            text = T.LINES["multiple.no_additional_evidence"].format(col=r["column"], pa=alone, coef=coef, reason=why)
+        elif r["reading"] == "not tested":
+            text = T.LINES["multiple.not_tested"].format(col=r["column"], reason=why)
         elif r["reading"] == "not estimable":
             text = T.LINES["multiple.not_estimable"].format(col=r["column"], reason=r["refused because"])
         else:

@@ -35,7 +35,7 @@ metadata = get_report_metadata()
 st.subheader("Project metadata")
 with st.form("report_metadata_form"):
     c1, c2 = st.columns(2)
-    title = c1.text_input("Report title", value=metadata.get("title", "Six Sigma Analysis Report"))
+    title = c1.text_input("Report title", value=metadata.get("title", "Statistical Analysis Report"))
     project_name = c2.text_input("Project name", value=metadata.get("project_name", ""))
     author = c1.text_input("Author", value=metadata.get("author", ""))
     dataset_name = c2.text_input("Dataset", value=metadata.get("dataset_name", ""))

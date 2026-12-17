@@ -9,6 +9,7 @@ import pandas as pd
 from src.agent.schemas import AgentToolResult, Issue
 from src.agent.tools.manual_execution import run_registered
 from src.agent.tools.selection_tools import as_groups
+from src.utils.compared_numbers import apart
 from src.stats.logistic import (MODEL_COLUMN_LIMIT, VIF_LIMIT, LogisticFitError, complete_logistic_rows,
                                 numeric_predictor, run_logistic_regression)
 
@@ -26,7 +27,8 @@ MODEL_TABLE_COLUMNS = {
 }
 SELECTION_TABLE_COLUMNS = {
     "candidates": ("column", "read_as", "terms", "reading", "not_separable_from", "blocked_by_vif",
-                   "p_value_alone", "p_value_in_model", "n_alone", "mcfadden_r2_added", "reason"),
+                   "p_value_alone", "p_value_in_model", "p_value_if_added", "tested_with", "n_tested",
+                   "p_value_alone_same_rows", "n_alone", "mcfadden_r2_added", "reason"),
     "steps": ("step", "column", "p_value", "columns_in_model", "n", "mcfadden_r2", "mcfadden_r2_added", "max_vif"),
     "not_tested": ("step", "column", "reason"),
 }
@@ -60,6 +62,7 @@ def logistic_regression_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> A
         reading.append(f"`{row['column']}`: {verdict} conditional on the other predictors "
                        f"(likelihood-ratio p = {row['p_value']:.6g}).")
     coefficients = {row["term"]: row for row in tables["coefficients"]}
+    level = f"{100 * (1 - alpha):.6g}% "  # the level the intervals were computed at (`fit_logistic`, z at alpha / 2)
     encodings = {row["variable"]: row for row in tables["encoding"]}
     for column in names:
         encoding = encodings.get(column)
@@ -71,7 +74,8 @@ def logistic_regression_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> A
         for term, contrast in contrasts:
             row = coefficients[term]
             reading.append(f"For {contrast}, the fitted event odds are multiplied by {row['odds_ratio']:.6g} "
-                           f"(confidence interval {row['ci_low']:.6g} to {row['ci_high']:.6g}), holding other predictors fixed.")
+                           f"({level}confidence interval {row['ci_low']:.6g} to {row['ci_high']:.6g}), holding other "
+                           "predictors fixed.")
     reading.append("Event odds are the event probability divided by the non-event probability. "
                    "The estimates describe associations and do not establish a cause.")
     warnings = ([f"{metrics['rows_excluded']} rows with missing or infinite values were excluded."]
@@ -125,25 +129,30 @@ def _candidate_row(column: str, data: pd.DataFrame, arguments: dict, selected: l
     overlaps = list(dict.fromkeys(name for issue in last_issues
                                   for name in issue.details.get("columns", []) if name != column))
     others = [name for name in selected if name != column]
-    reason = ""
+    reason, same, made = "", None, False
     if limit_reached and final is None:
         reading = "not tested"
         reason = f"The model limit of {MODEL_COLUMN_LIMIT} columns was reached before this candidate could be tested again."
         test = {}
     elif tested is not None:
-        p_alone = alone_test.get("p_value")
-        if p_alone is not None and others and tested.key_metrics["n"] != fit.key_metrics["n"]:
-            same_rows = complete_logistic_rows(data, [arguments["y_col"], *others, column])
-            refit, _ = _fit_candidate(same_rows, arguments, [], column)
-            p_alone = _column_test(refit, column)["p_value"] if refit is not None else None
+        made = True
+        if others and fit is not None:  # alone, on the rows of the test with the others
+            same = alone_test.get("p_value")
+            if tested.key_metrics["n"] != fit.key_metrics["n"]:
+                same_rows = complete_logistic_rows(data, [arguments["y_col"], *others, column])
+                refit, _ = _fit_candidate(same_rows, arguments, [], column)
+                same = _column_test(refit, column)["p_value"] if refit is not None else None
+        entered = "It entered earlier in the selection. " if final is not None else ""
         if test["p_value"] < threshold:
             reading = "holds"
-        elif p_alone is not None and p_alone < threshold and others:
-            reading, overlaps = "not separable", others
-            reason = "It passed alone on these rows. Its contribution conditional on these columns missed the entry threshold."
+        elif same is not None and same < threshold:
+            where = "in the final model with" if final is not None else "added to"
+            reading = "no additional evidence"
+            reason = (f"{entered}It passes alone on the same rows; {where} {_names(others)} it does not pass the entry "
+                      "threshold.")
         else:
             reading = "does not hold"
-            reason = "It entered earlier in the selection." if final is not None else ""
+            reason = entered.strip()
     elif vif_terms and (overlaps or (fit is not None and others)):
         reading, reason = "not separable", _why(last_issues)
         overlaps = overlaps or others
@@ -153,9 +162,42 @@ def _candidate_row(column: str, data: pd.DataFrame, arguments: dict, selected: l
             "terms": test.get("dof", alone_test.get("dof")), "reading": reading,
             "not_separable_from": overlaps if reading == "not separable" else [],
             "blocked_by_vif": bool(vif_terms) and not limit_reached and final is None,
-            "p_value_alone": alone_test.get("p_value"), "p_value_in_model": test.get("p_value"),
+            "p_value_alone": alone_test.get("p_value"),
+            "p_value_in_model": test.get("p_value") if final is not None else None,
+            "p_value_if_added": test.get("p_value") if made and final is None and others else None,
+            "tested_with": others if made else [], "n_tested": tested.key_metrics["n"] if made else None,
+            "p_value_alone_same_rows": same,
             "n_alone": fit.key_metrics["n"] if fit is not None else None,
             "mcfadden_r2_added": test.get("mcfadden_r2_added"), "reason": reason}
+
+
+def _candidate_numbers(row: dict, threshold: float) -> tuple[str, str]:
+    """The p-values of one candidate, each named with the rows it was computed on, written so that none reads the same
+    as the threshold, and the threshold with the digits they needed. When the test with the other columns used fewer
+    rows than the test alone, the test alone on those same rows is given (or said to be missing), so that the two
+    tests are never compared on different rows."""
+    shown, limit = {}, f"{threshold:.6g}"
+    for key in ("p_value_alone", "p_value_alone_same_rows", "p_value_in_model", "p_value_if_added"):
+        if row.get(key) is not None:
+            shown[key], its_limit = apart(row[key], threshold, 6)
+            limit = max(limit, its_limit, key=len)
+    n_alone, n_tested, others = row.get("n_alone"), row.get("n_tested"), _names(row.get("tested_with") or [])
+    text = ""
+    if "p_value_alone" in shown:
+        text += f" (p alone = {shown['p_value_alone']}" + (f" on its {n_alone} rows)" if n_alone else ")")
+    if others and n_tested and n_alone and n_tested != n_alone:
+        text += (f" (p alone on the {n_tested} rows of the test with {others} = {shown['p_value_alone_same_rows']})"
+                 if "p_value_alone_same_rows" in shown else
+                 f" (p alone on the {n_tested} rows of the test with {others}: not available, so the test alone and "
+                 "the test with the other columns are on different rows)")
+    rows = f" on {n_tested} rows" if n_tested else ""
+    if "p_value_in_model" in shown:
+        text += (f" (p in model = {shown['p_value_in_model']}{rows}, "
+                 f"McFadden pseudo R² added = {row['mcfadden_r2_added']:.6g})")
+    if "p_value_if_added" in shown:
+        text += (f" (p when added to {others} = {shown['p_value_if_added']}{rows}, "
+                 f"McFadden pseudo R² added = {row['mcfadden_r2_added']:.6g})")
+    return text, limit
 
 
 def logistic_regression_selection_tool(data: pd.DataFrame, arguments: dict[str, Any]) -> AgentToolResult:
@@ -166,8 +208,11 @@ def logistic_regression_selection_tool(data: pd.DataFrame, arguments: dict[str, 
     group_cols tells the model which numeric predictors to read as categories. Each forward step
     admits the lowest likelihood-ratio p-value below alpha divided by the number of candidates,
     with every model VIF below 5 and at most 10 selected columns. Both fits in each comparison
-    use the same rows. The result gives a verdict for every candidate, the steps and the final
-    coefficients and odds ratios if a column entered. Selection describes associations.
+    use the same rows. The result gives a verdict for every candidate (holds, no additional evidence
+    beyond the other columns, does not hold, not separable only when excluded by the VIF, not
+    estimable, not tested), its p-value alone, in the final model or of adding it to the columns
+    named, the steps and the final coefficients and odds ratios if a column entered. Selection
+    describes associations.
     """
     y, names, event, alpha = (arguments[key] for key in ("y_col", "x_cols", "success_value", "alpha"))
     groups = arguments.get("group_cols") or []
@@ -213,20 +258,17 @@ def logistic_regression_selection_tool(data: pd.DataFrame, arguments: dict[str, 
                **{name: final.key_metrics[name] if final is not None else None for name in MODEL_METRICS}}
     tables = {"candidates": candidates, "steps": steps, "not_tested": not_tested,
               **{name: final.tables_as_records[name] if final is not None else [] for name in MODEL_TABLE_COLUMNS}}
+    numbers = [_candidate_numbers(row, threshold) for row in candidates]
+    limit = max([f"{threshold:.6g}", *(value[1] for value in numbers)], key=len)
     reading = [f"Forward selection for event {event!r} in `{y}` among {len(names)} candidate columns. "
-               f"The entry threshold is {threshold:.6g} (alpha divided by the number of candidates). "
+               f"The entry threshold is {limit} (alpha divided by the number of candidates). "
                f"Each likelihood-ratio comparison uses the same rows and every VIF must stay below {VIF_LIMIT}."]
     reading.append(f"Order of entry: {_names(selected)}." if selected else NO_FINAL)
-    for row in candidates:
+    for row, (text_numbers, _) in zip(candidates, numbers):
         text = f"`{row['column']}`: {row['reading']}"
         if row["not_separable_from"]:
             text += " from " + _names(row["not_separable_from"])
-        if row["p_value_alone"] is not None:
-            text += f" (p alone = {row['p_value_alone']:.6g})"
-        if row["p_value_in_model"] is not None:
-            text += (f" (p in model = {row['p_value_in_model']:.6g}, "
-                     f"McFadden pseudo R² added = {row['mcfadden_r2_added']:.6g})")
-        reading.append(text + "." + (" " + row["reason"] if row["reason"] else ""))
+        reading.append(text + text_numbers + "." + (" " + row["reason"] if row["reason"] else ""))
     if limit_reached:
         reading.append(f"Selection stopped at the model limit of {MODEL_COLUMN_LIMIT} columns.")
     if final is not None:

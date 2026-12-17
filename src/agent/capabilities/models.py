@@ -232,8 +232,8 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
         category="statistics",
         purpose=("Choose, among candidate columns, those that explain a numeric response together (forward selection: "
                  "partial F test of each column, every VIF of the model below 5): for every candidate whether it "
-                 "holds, does not hold or is not separable from another, with the order of entry and the final "
-                 "model."),
+                 "holds, adds no demonstrated evidence, does not hold or is excluded by the VIF limit, with the order "
+                 "of entry and the final model."),
         dataset_required=True,
         supported_request_examples=("Which of temperature, pressure, shift and supplier explain the yield together?",
                                     "Choose the columns that matter for the cycle time among these candidates."),
@@ -244,7 +244,8 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
             "always forward selection; a column enters when the p-value of the partial F test of all its terms is "
             "below alpha divided by the number of candidate columns and every VIF of the model stays below 5 with it; "
             "among those, the lowest p-value enters; it stops when no column can enter. A column significant but kept "
-            "out by the VIF is not separable from the columns it overlaps with.",
+            "out by the VIF is not separable from the columns it overlaps with; a column that passes alone and not "
+            "with the others has no demonstrated additional evidence, which is not inseparability.",
             "Every model is the registered multiple regression: at most 10 columns per model and the same checks; when "
             "the limit stops the selection the result says so, and the columns refused at a step are listed with "
             "the reason.",
@@ -273,7 +274,8 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
             table_columns={"candidates": CANDIDATE_COLUMNS, "steps": STEP_COLUMNS, "not_tested": NOT_TESTED_COLUMNS,
                            "coefficients": COEFFICIENT_COLUMNS, "vif": ("variable", "vif"),
                            **RESIDUAL_FIGURE_COLUMNS},
-            p_value_columns={"candidates": ("p_value_alone", "p_value_in_model"), "steps": ("p_value",),
+            p_value_columns={"candidates": ("p_value_alone", "p_value_in_model", "p_value_if_added",
+                                            "p_value_alone_same_rows"), "steps": ("p_value",),
                              "coefficients": ("p_value",)}, nullable_p_columns=True,
             nullable_metrics=("rows_left_out", *FINAL_METRICS)),
         parameter_checks=multiple_regression_selection_checks,
@@ -333,7 +335,9 @@ MODEL_CAPABILITIES: tuple[Capability, ...] = (
              "selected_columns", "n_selected", "column_limit", "column_limit_reached", "rows_in_table"),
             ("candidates",), ("steps", "not_tested", *MODEL_TABLE_COLUMNS), ranges=LOGISTIC_METRIC_RANGES,
             table_columns={**SELECTION_TABLE_COLUMNS, **MODEL_TABLE_COLUMNS}, nullable_metrics=MODEL_METRICS,
-            p_value_columns={**LOGISTIC_MODEL_P_COLUMNS, "candidates": ("p_value_alone", "p_value_in_model"),
+            p_value_columns={**LOGISTIC_MODEL_P_COLUMNS,
+                             "candidates": ("p_value_alone", "p_value_in_model", "p_value_if_added",
+                                            "p_value_alone_same_rows"),
                              "steps": ("p_value",)}, nullable_p_columns=True),
         parameter_checks=logistic_selection_checks,
         executor=logistic_regression_selection_tool,

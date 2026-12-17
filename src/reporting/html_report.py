@@ -155,7 +155,7 @@ HTML_TEMPLATE = r"""
 <body>
   <section class="cover">
     <h1>{{ project.title }}</h1>
-    <div class="subtitle">Statistical analysis for Lean Six Sigma.</div>
+    <div class="subtitle">Statistical process Analysis.</div>
     <div class="subtitle">Report generated with Kachi</div>
     <div class="meta-grid">
       <div class="meta-card"><div class="meta-label">Author</div><div class="meta-value">{{ project.author }}</div></div>
@@ -211,7 +211,7 @@ HTML_TEMPLATE = r"""
     {% endif %}
 
     <h2>Appendix</h2>
-    <p>This report is intended as a Lean Six Sigma project support document. Statistical conclusions should be evaluated together with process knowledge, data quality, assumptions and experimental design.</p>
+    <p>This report is intended as a project support document. Statistical conclusions should be evaluated together with process knowledge, data quality, assumptions and experimental design.</p>
     <div class="footer">Generated on {{ project.generated_at }}.</div>
   </main>
 </body>
@@ -312,7 +312,7 @@ def render_html_report(
     """Render a complete HTML report."""
     metadata = project_metadata or {}
     project = {
-        "title": metadata.get("title") or "Six Sigma Analysis Report",
+        "title": metadata.get("title") or "Statistical Analysis Report",
         "author": metadata.get("author") or "Not specified",
         "project_name": metadata.get("project_name") or "Not specified",
         "dataset_name": metadata.get("dataset_name") or "Not specified",

@@ -6,6 +6,8 @@ import pandas as pd
 from scipy import stats
 from statsmodels.stats.proportion import proportions_ztest, proportion_confint
 
+from src.utils.compared_numbers import apart
+
 
 def _clean_numeric(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna().astype(float)
@@ -310,6 +312,24 @@ def chi_square_counts(data: pd.DataFrame, row_col: str, col_col: str, max_levels
     return pd.crosstab(labels[row_col], labels[col_col])
 
 
+def chi_square_levels(data: pd.DataFrame, row_col: str, col_col: str) -> dict[str, dict]:
+    """For each column of the table, the original value (with its own type) behind every label of `chi_square_counts`,
+    from the same complete pairs and the same conversion to text."""
+    pairs = data[[row_col, col_col]].replace([np.inf, -np.inf], np.nan).dropna()
+    out = {}
+    for column in (row_col, col_col):
+        labels = pairs[column].astype(str)
+        first = ~labels.duplicated()
+        out[column] = {label: value.item() if hasattr(value, "item") else value
+                       for label, value in zip(labels[first], pairs[column][first])}
+    return out
+
+
+def chi_square_sparse(min_expected: float, share_cells_expected_below_5: float) -> bool:
+    """Expected counts too small for the chi-square approximation to be relied on."""
+    return min_expected < 1 or share_cells_expected_below_5 > 0.20
+
+
 def chi_square_test(data: pd.DataFrame, row_col: str, col_col: str, alpha: float = 0.05) -> dict:
     observed = chi_square_counts(data, row_col, col_col)
     values = observed.to_numpy()
@@ -336,7 +356,7 @@ def chi_square_test(data: pd.DataFrame, row_col: str, col_col: str, alpha: float
         for name, value_name, matrix in (("observed", "count", values), ("expected", "count", expected),
                                          ("residuals", "adjusted_residual", residuals), ("column_shares", "share", shares))
     }
-    return {"metrics": metrics, "tables": tables, "sparse": min_expected < 1 or below_5 > 0.20}
+    return {"metrics": metrics, "tables": tables, "sparse": chi_square_sparse(min_expected, below_5)}
 
 
 def result_to_dataframe(result: dict) -> pd.DataFrame:
@@ -357,7 +377,8 @@ def interpret_test_result(result: dict, context: str | None = None) -> str:
     conclusion = (
         "the null hypothesis is rejected" if p < alpha else "the null hypothesis is not rejected"
     )
-    text = f"{test_name}: p-value = {p:.4g}. With alpha = {alpha:.3g}, {conclusion}."
+    shown, level = apart(p, alpha, 4)  # never two values that read the same with opposite decisions
+    text = f"{test_name}: p-value = {shown}. With alpha = {level}, {conclusion}."
 
     if context:
         text += f" {context}"

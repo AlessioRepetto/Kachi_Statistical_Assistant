@@ -10,8 +10,10 @@ criterion of 2 and 8 December 2026): always forward selection. At each step a ca
 p-value of the partial F test of all its terms is below 5% divided by the number of candidate columns AND every VIF of
 the model with it (the VIF table of the registered regression) stays below 5; among those, the one with the lowest
 p-value enters; it stops when none can. A column significant at the last step but blocked by the VIF is read as not
-separable from the columns of the model whose VIF, or its own, reaches 5 with it, with the reason. Method of the
-application, not of the course material (03b §8.1 declares no protocol for nominal columns).
+separable from the columns of the model whose VIF, or its own, reaches 5 with it, with the reason. Only this is read as
+not separable: a column that passes alone and not with the others of the model adds no demonstrated evidence (piano A,
+B, D, G of 14 December 2026, §1.3). Method of the application, not of the course material (03b §8.1 declares no
+protocol for nominal columns).
 """
 from __future__ import annotations
 
@@ -24,6 +26,7 @@ from scipy import stats
 
 from src.agent.schemas import AgentToolResult
 from src.agent.tools.common import json_safe
+from src.utils.compared_numbers import apart
 
 ALPHA = 0.05
 VIF_LIMIT = 5  # user decision of 10 December 2026: every VIF of the model below 5
@@ -208,9 +211,11 @@ def select(data: pd.DataFrame, y: str, names: list[str], alpha: float = ALPHA) -
     its p-value in the model with the columns already in is below `alpha` divided by the number of candidate columns
     and every VIF of the model with it is below `VIF_LIMIT`; among those the one with the lowest p-value enters; every
     coefficient is estimated again and the residuals are read again; it stops when no column can enter. Reading of
-    each column at the same threshold: holds (in the final model); not separable from another (significant at the last
-    step but kept out by the VIF, from the columns whose VIF reaches the limit with it; or it passes alone and not
-    together with it); does not hold; or not estimable (the regression refused the column alone, with its reason).
+    each column at the same threshold, from the last test actually made on it: holds (in the final model); not separable
+    (significant at the last step but kept out by the VIF, from the columns whose VIF reaches the limit with it); no
+    additional evidence (it passes alone on the same rows, not with the other columns of the test); does not hold; not
+    estimable (the column or its test with the others could not be computed, with the reason); or not tested (the limit
+    of columns was reached first).
 
     The p-value of a column is that of the partial F test of all its terms (`partial_f`): the model with the column
     against the same model without it, both fitted on the rows complete for the measure and the columns of the bigger
@@ -268,7 +273,14 @@ def select(data: pd.DataFrame, y: str, names: list[str], alpha: float = ALPHA) -
     out.final = model(out.columns) if out.columns else None
     in_model = {c: compare(c, [z for z in out.columns if z != c], out.final) for c in out.columns}
     holds = [c for c in out.columns if (v := in_model[c][0]) is not None and v < threshold]
-    passing = [c for c in names if (v := alone[c][0]) is not None and v < threshold]
+
+    def alone_on(c: str, others: list[str]) -> float | None:
+        """The p-value of c alone on the rows of its test with `others`: the individual one when the rows are the same,
+        otherwise the model of c alone fitted again on the rows complete for the response, `others` and c."""
+        rows = complete(others + [c])
+        if int(rows.sum()) == int(complete([c]).sum()):
+            return alone[c][0]
+        return partial_f(model([c], rows), None)[0]
 
     def overlap(c: str, high: dict) -> list[str]:
         """The columns of the model a VIF-blocked column overlaps with: those whose VIF reaches the limit with it;
@@ -277,25 +289,46 @@ def select(data: pd.DataFrame, y: str, names: list[str], alpha: float = ALPHA) -
         return named or [z for z in out.columns if high_vif(model([z, c]))] or list(out.columns)
 
     for c in names:
+        inside = c in out.columns
+        others = [z for z in out.columns if z != c]
+        # the last test actually made on this column: in the final model, or of adding it at the last step
+        big = out.final if inside else trials.get(c)
+        test_p = (in_model if inside else tested).get(c, (None, None))[0]
+        same = None
+        if test_p is not None and others and (inside or len(out.columns) < out.limit):
+            same = alone_on(c, others)
         if c in holds:
             r = {"reading": "holds"}
         elif c in out.blocked:
             b = out.blocked[c]
             vif = "not computable" if b["vif"] is None else f"{b['vif']:.3g}"
             r = {"reading": "not_separable", "from": overlap(c, b["high"]), "blocked_by_vif": True,
-                 "reason": (f"VIF: it is significant given the columns in the model (p-value {_figure(b['p_value'])} "
-                            f"at step {b['step']}), but with it the VIF of {_names(b['high'])} reaches {vif}, at or "
+                 "reason": (f"VIF: it is significant given the columns in the model (p-value "
+                            f"{_against(b['p_value'], threshold)} at step {b['step']}), but with it the VIF of {_names(b['high'])} reaches {vif}, at or "
                             f"above {VIF_LIMIT}: its effect cannot be separated from theirs in these data")}
         elif not out.alone[c].done:
             r = {"reading": "not_estimable", "reason": out.alone[c].reason}
-        elif c in passing:
-            others = [z for z in passing if z != c] or [z for z in out.columns if z != c]
-            partners = [z for z in holds if z != c] or others  # the columns that hold, else the others
-            apart = [z for z in partners if (v := compare(c, [z])[0]) is None or v >= threshold]
-            r = {"reading": "not_separable", "from": apart or partners}
+        elif not inside and len(out.columns) >= out.limit:
+            r = {"reading": "not_tested",
+                 "reason": f"the limit of {out.limit} columns of the model was reached before this column could be "
+                           "tested with them"}
+        elif test_p is None:
+            why = (big.reason if big is not None and not big.done else
+                   "the model with it could not be compared with the model without it on the same rows")
+            r = {"reading": "not_estimable", "reason": why}
+        elif others and same is not None and same < threshold:
+            where = "in the final model with" if inside else "added to"
+            r = {"reading": "no_additional_evidence",
+                 "reason": f"it passes alone on the same rows; {where} {_names(others)} it does not pass the entry "
+                           "threshold"}
         else:
             r = {"reading": "does_not_hold"}
+        made = test_p is not None and r["reading"] not in ("not_tested", "not_estimable")
         out.reading[c] = r | {"p_value_alone": alone[c][0], "p_value_in_model": in_model.get(c, (None, None))[0],
+                              "p_value_if_added": test_p if made and not inside and others else None,
+                              "tested_with": others if made else [],
+                              "n_tested": big.metrics.get("n") if made else None,
+                              "p_value_alone_same_rows": same if made else None,
                               "r_squared_alone": alone[c][1], "r_squared_added": in_model.get(c, (None, None))[1]}
     return out
 
@@ -303,7 +336,8 @@ def select(data: pd.DataFrame, y: str, names: list[str], alpha: float = ALPHA) -
 # --- the registered tool ----------------------------------------------------------------------------------------------
 
 CANDIDATE_COLUMNS = ("column", "read_as", "terms", "reading", "not_separable_from", "blocked_by_vif", "p_value_alone",
-                     "p_value_in_model", "n_alone", "r_squared_alone", "r_squared_added", "reason")
+                     "p_value_in_model", "p_value_if_added", "tested_with", "n_tested", "p_value_alone_same_rows",
+                     "n_alone", "r_squared_alone", "r_squared_added", "reason")
 STEP_COLUMNS = ("step", "column", "p_value", "columns_in_model", "n", "r_squared", "r_squared_added", "max_vif",
                 "residual_bend", "residual_fan")
 NOT_TESTED_COLUMNS = ("step", "column", "reason")
@@ -313,7 +347,8 @@ FINAL_METRICS = ("n", "n_predictors_after_encoding", "r_squared", "adj_r_squared
 FINAL_TABLES = ("coefficients", "vif", "encoding", "residual_curve", "qq_quantiles", "shape_measures")
 NO_FINAL = "No column passes the threshold of the selection: there is no final model."
 READINGS = {"holds": "holds", "does_not_hold": "does not hold", "not_separable": "not separable from {}",
-            "not_estimable": "not estimable ({})"}
+            "no_additional_evidence": "no additional evidence demonstrated with these columns",
+            "not_estimable": "not estimable ({})", "not_tested": "not tested ({})"}
 
 
 def _names(columns) -> str:
@@ -324,12 +359,44 @@ def _figure(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.3g}"
 
 
+def _against(value: float | None, threshold: float) -> str:
+    """A p-value compared with the entry threshold: never written so that it reads the same as the threshold."""
+    return "n/a" if value is None else apart(value, threshold, 3)[0]
+
+
+def _candidate_numbers(sel: Selection, c: str) -> tuple[str, str]:
+    """The p-values of candidate `c`, each named with the rows it was computed on, and the threshold written with the
+    digits they needed. The test alone on all its rows is never set next to a test on fewer rows as if comparable: the
+    test alone on the same rows as the test with the other columns is given when the rows differ."""
+    r, threshold = sel.reading[c], sel.threshold
+    shown, limit = {}, _figure(threshold)
+    for key in ("p_value_alone", "p_value_alone_same_rows", "p_value_if_added", "p_value_in_model"):
+        if r.get(key) is not None:
+            shown[key], its_limit = apart(r[key], threshold, 3)
+            limit = max(limit, its_limit, key=len)
+    n_alone, n_tested, names = sel.alone[c].metrics.get("n"), r.get("n_tested"), _names(r.get("tested_with") or [])
+    parts = [f"p-value alone {shown.get('p_value_alone', 'n/a')}" + (f" on its {n_alone} rows" if n_alone else "")]
+    if names and n_tested and n_tested != n_alone:
+        parts.append(f"alone on the {n_tested} rows of the test with {names} "
+                     + (shown["p_value_alone_same_rows"] if "p_value_alone_same_rows" in shown else
+                        "not available, so the test alone and the test with the other columns are on different rows"))
+    if r.get("p_value_if_added") is not None:
+        parts.append(f"p-value when added to {names} {shown['p_value_if_added']}"
+                     + (f" on {n_tested} rows" if n_tested else ""))
+    if r.get("p_value_in_model") is not None:
+        parts.append(f"in the model {shown['p_value_in_model']}" + (f" on {n_tested} rows" if n_tested else "")
+                     + f", R² added {_figure(r['r_squared_added'])}")
+    return ", ".join(parts), limit
+
+
 def interpretation(sel: Selection, rows: int, groups: list[str], two_values: bool) -> list[str]:
     """The reading of the selection in fixed English sentences, from its numbers only."""
     k, out = len(sel.candidates), []
+    numbers = {c: _candidate_numbers(sel, c) for c in sel.candidates}
+    limit = max([_figure(sel.threshold), *(value[1] for value in numbers.values())], key=len)
     out.append(f"Selection of the columns that explain '{sel.y}' among {k} candidate columns, by forward selection: "
                "each column is tested with the partial F test of all its terms against the same model without it, on "
-               f"the same rows, at the threshold {_figure(sel.threshold)} (the significance level divided by the {k} "
+               f"the same rows, at the threshold {limit} (the significance level divided by the {k} "
                "candidate columns); at each step the column with the lowest p-value enters, if it is below the "
                f"threshold and every VIF of the model stays below {VIF_LIMIT} with it; the selection stops when no "
                "column can enter. The criterion comes from the application, not from the course material.")
@@ -344,9 +411,9 @@ def interpretation(sel: Selection, rows: int, groups: list[str], two_values: boo
                                              r.get("reason", ""))
         if r.get("blocked_by_vif"):
             what += f" ({r['reason']})"
-        out.append(f"'{c}': {what} (p-value alone {_figure(r['p_value_alone'])}"
-                   + (f", in the model {_figure(r['p_value_in_model'])}, R² added {_figure(r['r_squared_added'])}"
-                      if r["p_value_in_model"] is not None else "") + ").")
+        if r["reading"] == "no_additional_evidence":
+            what += f" ({r['reason']})"
+        out.append(f"'{c}': {what} ({numbers[c][0]}).")
     if sel.limit_reached:
         left = [c for c in sel.candidates if c not in sel.columns and sel.alone[c].done]
         parts = [f"the selection stopped at {sel.limit} columns without testing {_names(left)} further"] if (
@@ -385,8 +452,9 @@ def multiple_regression_selection_tool(data: pd.DataFrame, arguments: dict[str, 
     gates refuse it, with the reasons, when no model can be estimated.
 
     It returns the selected columns in their order of entry, the reading of every candidate (holds,
-    does not hold, not separable from another, also when kept out by the VIF, not estimable) with
-    its p-values and the R² it adds, the steps of the selection with the highest VIF after each
+    no additional evidence beyond the other columns, does not hold, not separable only when kept out
+    by the VIF, not estimable, not tested) with its p-values (alone, in the final model, or of adding
+    it to the columns named) and the R² it adds, the steps of the selection with the highest VIF after each
     entry, the columns not tested at a step with the reason, the rows used and left out, whether
     the limit of columns of the regression stopped the method, the coefficients, VIF, encoding and
     residual reading of the final model. A response with two values is fitted as a linear regression
@@ -408,6 +476,9 @@ def multiple_regression_selection_tool(data: pd.DataFrame, arguments: dict[str, 
                    "blocked_by_vif": bool(sel.reading[c].get("blocked_by_vif")),
                    "p_value_alone": sel.reading[c]["p_value_alone"],
                    "p_value_in_model": sel.reading[c]["p_value_in_model"],
+                   "p_value_if_added": sel.reading[c]["p_value_if_added"],
+                   "tested_with": sel.reading[c]["tested_with"], "n_tested": sel.reading[c]["n_tested"],
+                   "p_value_alone_same_rows": sel.reading[c]["p_value_alone_same_rows"],
                    "n_alone": sel.alone[c].metrics.get("n"), "r_squared_alone": sel.reading[c]["r_squared_alone"],
                    "r_squared_added": sel.reading[c]["r_squared_added"], "reason": sel.reading[c].get("reason")}
                   for c in names]

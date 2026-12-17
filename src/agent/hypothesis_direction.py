@@ -96,8 +96,10 @@ def _stated_by_user(capability_id: str, alternative: str, prompt: str) -> bool:
 
 
 def unconfirmed_directions(plan, arguments: dict[str, dict], *, prompt: str,
-                           shown: Iterable[dict] = ()) -> list[Issue]:
-    """One question per one-sided step whose direction the user has neither seen nor stated."""
+                           shown: Iterable[dict] = (), conducted: bool = False) -> list[Issue]:
+    """One question per one-sided step whose direction the user has neither seen nor stated. `conducted`: the
+    Statistical Assessment conducted for the person, which has no buttons and no way to confirm a direction (plan A, B,
+    D, G, block 2, §2.2): the refusal says that the test must be two-sided, and offers no choice."""
     seen = {_direction_key(item.get("name"), item.get("args")) for item in shown if isinstance(item, dict)}
     issues = []
     for step in plan.steps:
@@ -110,7 +112,10 @@ def unconfirmed_directions(plan, arguments: dict[str, dict], *, prompt: str,
             continue
         issues.append(Issue(
             code=IssueCode.INFORMATION_NEEDED, field="alternative", step_id=step.step_id,
-            message=(f"The test is one-sided ({get_capability(step.capability_id).name}): I would check that {statement}. "
+            message=(f"The test is one-sided ({get_capability(step.capability_id).name}): it would check that "
+                     f"{statement}. In this assessment nobody can confirm a direction, so a one-sided test is not "
+                     "run: ask for the two-sided test (alternative 'two-sided')." if conducted else
+                     f"The test is one-sided ({get_capability(step.capability_id).name}): I would check that {statement}. "
                      "Is this the direction you want to check? Choose with the buttons below: this direction, a "
                      "two-sided test, or cancel; you can also write the opposite direction.")))
     return issues

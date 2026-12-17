@@ -4,6 +4,8 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+from src.utils.compared_numbers import apart
+
 
 def _clean_numeric(series: pd.Series) -> pd.Series:
     return pd.to_numeric(series, errors="coerce").replace([np.inf, -np.inf], np.nan).dropna().astype(float)
@@ -63,11 +65,16 @@ def calculate_capability(data: pd.DataFrame, value_col: str, lsl: float | None =
 def interpret_capability(result: dict, cpk_threshold: float = 1.33, alpha: float = 0.05) -> str:
     row = result["summary"].iloc[0]
     cpk = row["cpk"]
-    msg = f"The estimated Cpk is {cpk:.3f}. "
+    shown, level = f"{cpk:.3f}", f"{cpk_threshold:.2f}"
+    if (float(shown) < float(level)) != (cpk < cpk_threshold) or (float(shown) == float(level)) != (cpk == cpk_threshold):
+        # never two values that read the same, or in the reverse order, with the reading of the true values (block 1,
+        # check of 15 December 2026): both with the digits that tell them apart
+        shown, level = apart(float(cpk), float(cpk_threshold), 3)
+    msg = f"The estimated Cpk is {shown}. "
     if cpk >= cpk_threshold:
-        msg += f"It is above the reference threshold {cpk_threshold:.2f}; the process appears capable with respect to the limits entered, if stable and consistent with the assumptions. "
+        msg += f"It is at or above the reference threshold {level}; the process appears capable with respect to the limits entered, if stable and consistent with the assumptions. "
     else:
-        msg += f"It is below the reference threshold {cpk_threshold:.2f}; the process may not be sufficiently capable with respect to the limits entered. "
+        msg += f"It is below the reference threshold {level}; the process may not be sufficiently capable with respect to the limits entered. "
     p = row.get("normality_p_value", np.nan)
     if pd.notna(p) and p < alpha:
         msg += "The normality test suggests caution: capability indices based on the normal distribution may be misleading. "

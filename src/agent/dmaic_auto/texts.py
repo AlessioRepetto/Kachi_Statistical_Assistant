@@ -262,10 +262,14 @@ LINES = {
                 "material; this analysis does not count among the tests that divide the threshold of the possible "
                 "causes.",
     "multiple.holds": "`{col}`: holds in the model ({pa} alone, {pm} in the model){coef}.",
-    "multiple.not_separable": "`{col}`: not separable from {others}: it passes alone ({pa}) but not together with "
-                              "them, so these data do not separate their effects{coef}.",
-    "multiple.does_not_hold": "`{col}`: does not hold at this threshold ({pa} alone{pm}){coef}; this is not proof "
-                              "that it has no effect.",
+    "multiple.not_separable": "`{col}`: not separable from {others} ({pa} alone): its contribution cannot be isolated "
+                              "from theirs in these data{reason}{coef}.",
+    "multiple.no_additional_evidence": "`{col}`: no additional evidence demonstrated beyond the columns it was tested "
+                                       "with: it passes alone ({pa}), its contribution beyond them is not "
+                                       "demonstrated{reason}{coef}.",
+    "multiple.not_tested": "`{col}`: not tested: the test was not run{reason}.",
+    "multiple.does_not_hold": "`{col}`: does not hold, evidence insufficient at this threshold ({pa} alone{pm}){coef}; "
+                              "this is not proof that it has no effect.",
     "multiple.not_estimable": "`{col}`: not estimable: the multiple regression refused it alone ({reason}).",
     "multiple.limit_full": "The full model was not fitted: the multiple regression fits at most {limit} columns per "
                            "model and there are {k} candidates.",
@@ -563,8 +567,13 @@ INTERVIEW_FILL = (
     "checked or that it is reliable. `inadequate` only when the person says that this measure is wrong or that they do "
     "not trust it: it stops the whole work, so a measure that was never checked is `not_verified`, not "
     "`inadequate`.\n"
-    "- `cause_text`: the explanation the person offers as a hypothesis, in their words; `cause_col`: the column that "
-    "records the condition the explanation blames, or empty when no column records it.\n"
+    "- `hypothesis_status`, decided before the two fields below: `precise` when the person names a cause or a factor "
+    "they suspect is behind the effect, also next to a request to examine everything; `none` when they say that they "
+    "have no hypothesis or do not know the cause, or ask to examine every condition without naming one; `not_said` "
+    "when they do not speak about it. The two fields below are read only with `precise`.\n"
+    "- `cause_text`: the explanation the person offers as a hypothesis, in their words: a condition, a group, a "
+    "change or an event they suspect is behind the effect, also when no column records it; `cause_col`: the column "
+    "that records the condition the explanation blames, or empty when no column records it.\n"
     "- `solution`: the solution the person proposes, in their words, if any.\n"
     "- `paired_columns` with `paired_quote`: the before column and then the after column, when each row is the same "
     "element measured before and after.\n"
@@ -835,27 +844,33 @@ PAGE = {
 }
 FACTS = {  # the counts Python computed at the confirmation (PIANO_COLLOQUIO_CONFERME §3): translated at the end
     "whole": "On the whole file",
-    "process": "On the process `{stream}` = {value}",
+    "process": "On the process `{stream}` = `{value}`",
     "limits": "{where}, counted by the application on `{col}`: {outside} of {n} values outside the confirmed limits "
               "({pct}%): {sides}. Values not counted, empty or infinite: {empty}.",
     "below": "{count} below the lower limit of {limit}",
     "above": "{count} above the upper limit of {limit}",
-    "share": "{where}, counted by the application on `{col}`: {k} of {n} rows have the value that counts, {value} "
+    "share": "{where}, counted by the application on `{col}`: {k} of {n} rows have the value that counts, `{value}` "
              "({pct}%). Empty values not counted: {empty}.",
 }
 LIMITS = {  # the comparisons with the confirmed limits or target, signs computed by Python (PIANO_ACCORTEZZE.md, step D)
     "head": "{where}, compared by the application ({ref}): the {what} of `{col}` is {value}:",
     "mean": "mean",
     "level": "level",
-    "lower>": "above the lower limit of {limit} ({value} > {limit})",
-    "lower<": "below the lower limit of {limit} ({value} < {limit})",
-    "lower=": "equal to the lower limit of {limit}",
-    "upper<": "below the upper limit of {limit} ({value} < {limit})",
-    "upper>": "above the upper limit of {limit} ({value} > {limit})",
-    "upper=": "equal to the upper limit of {limit}",
-    "target>": "above the target of {limit} ({value} > {limit})",
-    "target<": "below the target of {limit} ({value} < {limit})",
-    "target=": "equal to the target of {limit}",
+    # the direction said once, by the sign between the two numbers, never also in words that a translation could turn
+    # the other way (interventi conclusivi del Blocco 3, 16/12: before, «above the lower limit of 495 (498.844 > 495)»)
+    "lower>": "compared with the lower limit, {value} > {limit}",
+    "lower<": "compared with the lower limit, {value} < {limit}",
+    "lower=": "compared with the lower limit, {value} = {limit}",
+    "upper<": "compared with the upper limit, {value} < {limit}",
+    "upper>": "compared with the upper limit, {value} > {limit}",
+    "upper=": "compared with the upper limit, {value} = {limit}",
+    "target>": "compared with the target, {value} > {limit}",
+    "target<": "compared with the target, {value} < {limit}",
+    "target=": "compared with the target, {value} = {limit}",
+    # block 3, §3.1: a target confirmed in Define and no test of it in the register
+    "target_missing": "Comparison of `{col}` with the target of {limit} confirmed in Define: no test against the target "
+                      "is in the register, so whether the target is reached is not established by a test. Any count "
+                      "or description of `{col}` in this answer describes the data; it is not that test.",
 }
 # correction of 11 December 2026: the menu of the reference period left empty in Define, so Python used the day
 PERIOD_DEFAULT = "The period was not indicated in Define: the control charts were made by day."
@@ -871,28 +886,86 @@ WHERE = {  # where to look first, in the order computed from the selection (PIAN
     "association": "It is an order of association in these data, not of cause.",
 }
 WHERE_LOGISTIC = {  # the same for a yes/no measure: the logistic selection (PIANO_CHI_QUADRO_E_LOGISTICA.md, phase 3)
-    "head": "Where to look first, in the order of the share of the deviance of `{y}` each condition explains in the "
-            "selection of the columns ({ref}):",
+    "head": "Where to look first, in the order of how much each condition improves the fit of the model of `{y}` "
+            "(McFadden R² added) in the selection of the columns ({ref}):",
     "item": "`{col}` (McFadden R² added {r2})",
     "association": WHERE["association"],
 }
+# the internal names of the analyses out of the texts for the person (interventi conclusivi del Blocco 3, 16/12)
+FOR_PERSON = {"invalid": "A value given to the analysis is not valid."}
 FLAGGED = ("Check of the application: this sentence of the answer above contradicts a result of the assessment, and is "
            "kept here as a limit:")
 FLAGGED_LINE = "The result it contradicts: {line}"
-HYPOTHESIS = {  # the line on the person's hypothesis, read from the register: translated at the end
-    "head": "Your hypothesis «{words}»: ",
-    "untestable": "not verifiable from the data: no column of the file records it.",
-    "not_run": "not verified: the selection of the columns that examines `{col}` was not run.",
-    "refused": "not verified: the selection of the columns that examines `{col}` was refused by the tool ({ref}).",
-    "not_examined": "not verified: the selection of the columns did not examine `{col}`.",
-    "holds": "the data support it: `{col}` holds in the selection of the columns ({ref}). It is an association in these "
-             "data, not a proof of cause.",
-    "does_not_hold": "the data do not support it: `{col}` does not hold in the selection of the columns ({ref}). This "
-                     "does not show that it has no effect.",
-    "not_separable": "the data cannot tell it apart: `{col}` is not separable from {others} ({ref}).",
-    "not_estimable": "not verifiable from the data: `{col}` is not estimable in the selection of the columns ({ref}: "
-                     "{reason}).",
+HYPOTHESIS = {  # the person's hypothesis, quoted, and apart what the register says of its column (plan A, B, D, G,
+    # block 3, §3.2): translated at the end
+    "quote": "Your hypothesis, in your words: «{words}».",
+    "quote_column": "Your hypothesis on `{col}`.",
+    "quote_none": "Your hypothesis.",
+    # no column linked in Define: the words are quoted as what the person wrote, without calling them a hypothesis
+    # (review of block 3, D1): the note may say that there is none
+    "quote_note": "What you wrote in Define about the causes: «{words}».",
+    "no_column": " Define linked it to no column of the file, so these data were not used to examine it.",
+    "absent": " The column it was linked to, `{col}`, is not in the file, so these data cannot examine it.",
+    "not_candidate": " `{col}` is not among the possible causes the selection of the columns examines, so the selection "
+                     "did not examine it.",
+    "not_run": " The selection of the columns, which would examine `{col}`, was not run: `{col}` was not examined.",
+    "refused": " The selection of the columns, which would examine `{col}`, was refused by the tool ({ref}): `{col}` was "
+               "not examined.",
+    "not_examined": " The selection of the columns ({ref}) gives no reading of `{col}`: `{col}` was not examined.",
+    "holds": " The selection of the columns examined `{col}` ({ref}): `{col}` holds{numbers}. It is an association of "
+             "the column as a whole in these data, not a proof of cause.",
+    "does_not_hold": " The selection of the columns examined `{col}` ({ref}): `{col}` does not hold, the evidence is "
+                     "insufficient at the threshold of the selection{numbers}. This does not show that it has no "
+                     "effect.",
+    "no_additional_evidence": " The selection of the columns examined `{col}` ({ref}): its additional contribution "
+                              "beyond the columns it was tested with is not demonstrated{numbers}. This does not show "
+                              "that it cannot be separated from them or that it has no effect.",
+    "not_tested": " The selection of the columns ({ref}) did not test `{col}`: {reason}.",
+    "not_separable": " The selection of the columns examined `{col}` ({ref}): the criterion adopted excluded it as not "
+                     "separable from {others}: its contribution cannot be isolated from theirs in these data{numbers}. "
+                     "This does not show that it has no effect.",
+    "not_estimable": " The selection of the columns ({ref}) could not estimate `{col}`: {reason}.",
+    "claim": " This result is about the column as a whole: alone it does not establish the specific claim of your "
+             "hypothesis, which stays a hypothesis to verify.",
 }
+STEP_FOR_PERSON = {  # a step closed without a text of the model, for the person (review of block 3, D1); the detail
+    # stays in the register. Translated at the end.
+    "interpretation_missing": "{step}: {state} on the results {refs}. The calculation is complete, but no reading of it "
+                              "was accepted, so none is written for you here.",
+    "calculation_missing": "{step}: incomplete. Available: {available}. Missing: {missing}. The requests of this step "
+                           "ended before the missing results were obtained.",
+    "failed": "{step}: not done. Missing: {missing}. The requests of this step ended without obtaining it.",
+    # the same when an analysis of what is missing was refused because the data cannot give it (intervento 4, 16/12)
+    "calculation_missing_limited": "{step}: incomplete. Available: {available}. Missing: {missing}. The analyses "
+                                   "marked as refused cannot be obtained from these data, and the requests of this "
+                                   "step ended before any other result was obtained for what is missing.",
+    "failed_limited": "{step}: not done. Missing: {missing}. The analyses marked as refused cannot be obtained from "
+                      "these data, and the requests of this step ended before any other result was obtained for it.",
+    "limited": " (an analysis that answers it was refused because these data cannot give it: {reason})",
+    "ended": "{step}: {state}. The requests of this step ended without a result accepted for it.",
+    "synthesis_refused": "{step}: not written. The answer was written {n} times and not accepted, because {reason}. The "
+                         "steps above and the paragraphs below stay valid.",
+    "unknown": " Not established: {what}.",
+    "described": " (only described by {refs}, not compared)",
+    # a requirement of «by groups together» met only by a description of the combinations of the groups (the interaction
+    # is not said as read), with the refusal of the test when the data cannot give it
+    "together_described": "`{measure}` described on `{first}` and `{second}` together, by combination of their groups "
+                          "({refs}); the interaction was not verified with a test",
+    "together_refused": ": the test was refused because these data cannot give it ({reason})",
+    "declined": " The readings proposed for it were not accepted ({n}).",
+    "state": {"established": "established", "partial": "partly established", "incomplete": "incomplete",
+              "failed": "not done"},
+    "application": "of the application",
+    "by_application": " (counted by the application)",
+    "none": "none",
+    "reasons": {"no_reference": "it cited no result given to it as evidence",
+                "unknown": "it cited results that are not in the register",
+                "refusal": "it cited the refusal of a tool as if it were a result",
+                "not_given": "it cited results that were not given to it as evidence",
+                "state": "it did not agree with the state of the work"},
+}
+HYPOTHESIS_READINGS = ("holds", "does_not_hold", "no_additional_evidence", "not_separable", "not_estimable",
+                       "not_tested")
 SELECTION = {  # the final text of the required selection (plan «registro e metodo», phase 3, point 7): translated at the end
     "head": "Multiple linear regression with selection of the columns ({ref}), required in Analyze: `{y}` against its {k} "
             "possible causes.",
@@ -902,19 +975,34 @@ SELECTION = {  # the final text of the required selection (plan «registro e met
                "threshold and every VIF of the model stays below 5 with it)",
     "no_model": "No column passes the threshold of the selection: there is no chosen model. This does not show that the "
                 "columns have no effect.",
-    "holds": "holds",
-    "does_not_hold": "does not hold",
-    "not_separable": "not separable from {others}",
+    "holds": "holds: association confirmed in the model",
+    "does_not_hold": "does not hold: evidence insufficient at the threshold of the selection",
+    "not_separable": "not separable from {others}: its contribution cannot be isolated from theirs in these data",
+    "no_additional_evidence": "no additional evidence demonstrated beyond the columns it was tested with: it passes "
+                              "alone, its contribution beyond them is not demonstrated",
+    "not_tested": "not tested ({reason})",
     "vif": " ({reason})",
     "not_estimable": "not estimable ({reason})",
-    "numbers_in_model": " (p-value in the model {p_model}, R² added {r2}; alone {p_alone})",
-    "numbers_alone": " (p-value alone {p_alone})",
+    "numbers_in_model": " (partial F test in the final model with {others}: p-value {p}, threshold {threshold}, R² added "
+                        "{r2}; {alone})",
+    "numbers_only_column": " (partial F test in the final model, the only column: p-value {p}, threshold {threshold}, R² "
+                           "added {r2})",
+    "numbers_if_added": " (partial F test of adding it to {others}: p-value {p}, threshold {threshold}; {alone})",
+    "numbers_alone": " (partial F test of the column alone: p-value {p_alone}, threshold {threshold})",
+    # the test of the column alone next to a test with other columns: on the same rows, so that the two can be
+    # compared; the test alone on all its rows only named as such (block 1, check of 15 December 2026)
+    "alone_same": "alone on the same {n} rows: p-value {p_alone}",
+    "alone_both": "alone on the same {n} rows: p-value {p_same}; alone on all its {n_alone} rows, a different set of "
+                  "rows: p-value {p_alone}",
+    "alone_other_rows": "alone on all its {n_alone} rows, not the {n} rows of this test: p-value {p_alone}; no test "
+                        "alone on the same rows is available, so the two p-values cannot be compared",
+    "alone_plain": "alone {p_alone}",
     "limit": "The limit of {limit} columns of the multiple regression stopped part of the selection.",
     "two_values": "`{y}` has two values but was not confirmed in Define as a measure of good and bad units: every model "
                   "is a linear regression on 0/1, which is not a method for a yes/no response; confirmed as such, the "
                   "application uses the logistic regression.",
-    "association": "These are associations in these data, not causes: a column that does not hold may still have an "
-                   "effect, because these data do not show that it has none.",
+    "association": "These are associations in these data, not causes: a column left out of the chosen model may still "
+                   "have an effect, because these data do not show that it has none.",
     "refused": "Multiple linear regression with selection of the columns ({ref}), required in Analyze: not possible on "
                "`{y}` with these data. The tool refused it: {reason}",
     "not_run": "Multiple linear regression with selection of the columns, required in Analyze: not run on `{y}` ({reason}).",
@@ -923,24 +1011,32 @@ SELECTION = {  # the final text of the required selection (plan «registro e met
 # the same final text for a yes/no measure (PIANO_CHI_QUADRO_E_LOGISTICA.md, phase 3); the readings of the candidates,
 # the association and «stopped» are those of SELECTION
 SELECTION_LOGISTIC = {
-    "head": "Logistic regression with selection of the columns ({ref}), required in Analyze: `{y}` = {event} against "
+    "head": "Logistic regression with selection of the columns ({ref}), required in Analyze: `{y}` = `{event}` against "
             "its {k} possible causes.",
     "model": "Chosen model: {cols}, by {method}; McFadden pseudo R² {r2}, on {n} of the {rows} rows, {events} of them "
-             "with `{y}` = {event}.",
+             "with `{y}` = `{event}`.",
     "forward": "forward selection, in their order of entry (a column enters when its likelihood-ratio test is below "
                "the threshold and every VIF of the model stays below 5 with it)",
     "no_model": "No column passes the threshold of the selection: there is no chosen model. This does not show that the "
                 "columns have no effect.",
-    "numbers_in_model": " (p-value in the model {p_model}, McFadden R² added {r2}; alone {p_alone})",
-    "numbers_alone": " (p-value alone {p_alone})",
-    "odds_head": "Odds ratios of the chosen model, with their 95% interval: how many times the odds of `{y}` = {event} "
-                 "multiply, the other columns of the model held fixed (odds, not probabilities):",
-    "odds_numeric": "`{col}` {odds} ({low} to {high}) for each unit more of `{col}`",
-    "odds_group": "`{col}` {group} against {reference} {odds} ({low} to {high})",
+    "numbers_in_model": " (likelihood-ratio test in the final model with {others}: p-value {p}, threshold {threshold}, "
+                        "McFadden R² added {r2}; {alone})",
+    "numbers_only_column": " (likelihood-ratio test in the final model, the only column: p-value {p}, threshold "
+                           "{threshold}, McFadden R² added {r2})",
+    "numbers_if_added": " (likelihood-ratio test of adding it to {others}: p-value {p}, threshold {threshold}; "
+                        "{alone})",
+    "numbers_alone": " (likelihood-ratio test of the column alone: p-value {p_alone}, threshold {threshold})",
+    "odds_head": "Odds ratios of the chosen model ({cols}), with their {level}interval: how many times the odds of `{y}` = "
+                 "`{event}` multiply, the other columns of the model held fixed (odds, not probabilities):",
+    "odds_elsewhere": "The application gives the odds ratios of the chosen model, with their intervals, in its own paragraph after the synthesis.",
+    "odds_numeric": "`{col}` {odds} ({interval}) for each unit more of `{col}`",
+    "odds_group": "`{col}` = `{group}` against `{reference}` {odds} ({interval})",
+    "interval": "{low} to {high}",
+    "no_interval": "interval not available",
     "limit": "The limit of {limit} columns of the logistic regression stopped part of the selection.",
     "refused": "Logistic regression with selection of the columns ({ref}), required in Analyze: not possible on "
-               "`{y}` = {event} with these data. The tool refused it: {reason}",
-    "not_run": "Logistic regression with selection of the columns, required in Analyze: not run on `{y}` = {event} "
+               "`{y}` = `{event}` with these data. The tool refused it: {reason}",
+    "not_run": "Logistic regression with selection of the columns, required in Analyze: not run on `{y}` = `{event}` "
                "({reason}).",
 }
 PROGRESS = {  # under the chat, in English like the buttons and the spinner; the steps of the cycle are not known ahead

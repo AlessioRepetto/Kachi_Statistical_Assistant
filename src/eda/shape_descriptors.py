@@ -717,7 +717,8 @@ def spec_reading(values: np.ndarray, lsl: float | None, usl: float | None) -> di
     if lsl is not None and usl is not None:
         centre = (lsl + usl) / 2
         out["mean_offset_from_center_sd"] = (mean - centre) / sd
-        out["mean_offset_from_center_pct"] = 100 * (float(v.mean()) - centre) / (usl - lsl)
+        if usl > lsl:  # a share of the tolerance width (usl - lsl), not of the centre or of the mean
+            out["mean_offset_from_center_pct"] = 100 * (float(v.mean()) - centre) / (usl - lsl)
     return out
 
 

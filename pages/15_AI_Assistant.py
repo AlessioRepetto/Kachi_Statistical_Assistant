@@ -7,7 +7,8 @@ from src.agent import summary_table
 from src.agent.actions import ActionRefused, add_results, in_summary, left_out_line, summary_block
 from src.agent.capability_registry import CAPABILITIES
 from src.agent.checks_tables import blank_fmea_template
-from src.agent.configuration import beta_test_conversation_enabled, configuration_values, save_configuration
+from src.agent.configuration import (assessment_dialogue_shown, beta_test_conversation_enabled, configuration_values,
+                                     save_configuration)
 from src.agent.conversation import pending_choices, run_conversation_decision_turn, run_conversation_turn
 from src.agent.dataset_actions import (
     SUPPORTED_EXTENSIONS,
@@ -722,7 +723,13 @@ tables_panel()
 report_panel()
 downloads_panel()
 
+# The Statistical Assessment's internal dialogue (its questions to the chat and the answers) is drawn only when
+# ASSESSMENT_SHOW_INTERNAL_DIALOGUE is true; the delivery holds every result with its notes. The index stays that of
+# the whole list, so that the keys of the buttons do not change with the variable.
+dialogue_shown = assessment_dialogue_shown()
 for message_index, message in enumerate(st.session_state["agent_messages"]):
+    if message.get("internal") and not dialogue_shown:
+        continue
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
         if message.get("summary_text"):
