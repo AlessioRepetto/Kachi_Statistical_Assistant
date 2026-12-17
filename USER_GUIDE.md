@@ -1,6 +1,6 @@
 # Kachi — User Guide
 
-*Statistical process Analysis.*
+*Statistical process analysis.*
 
 This guide describes the behavior currently implemented in the application. It distinguishes three kinds of functionality:
 

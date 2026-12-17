@@ -1,6 +1,6 @@
 # Kachi
 
-*Statistical process Analysis.*
+*Statistical process analysis.*
 
 Kachi is a Python/Streamlit application for process improvement and quality work: guided pages for statistical analysis, quality tools, design of experiments and reporting, plus an AI Assistant that explains, guides and runs the same analyses on your data. No notebooks or code are needed. It is meant as an accessible alternative to common statistical analysis software, not as a replacement for expert methodological judgement.
 
@@ -14,9 +14,9 @@ Manual pages, working on the dataset you upload:
 - overview, types, missing values, duplicates, descriptive statistics and IQR outliers;
 - exploratory charts;
 - Shapiro-Wilk and Anderson-Darling normality;
-- parametric, non-parametric and proportion tests;
+- parametric, non-parametric and proportion tests, and the chi-square test of independence;
 - one-way and two-way ANOVA with Tukey post-hoc;
-- correlation and simple/multiple linear regression;
+- correlation, simple and multiple linear regression, logistic regression, and stepwise selection for both;
 - Pareto analysis;
 - I-MR, Xbar-R, P and C control charts;
 - normal capability with Cp/Cpk/Pp/Ppk, DPMO and sigma level;
@@ -26,11 +26,11 @@ Manual pages, working on the dataset you upload:
 
 **AI Assistant** (page 15), answering in your language:
 
-- explains statistical and Six Sigma concepts and how the application works, helps you frame a problem and plan a DMAIC path;
-- runs 40 registered analyses covering the functions of pages 01–14, up to five per request, only after the application has checked dataset, columns, types, parameters and methodological suitability;
+- explains statistical and process-improvement concepts and how the application works, helps you frame a problem and plan a DMAIC path;
+- runs 44 registered analyses and charts covering the functions of pages 01–14, up to five per request, only after the application has checked dataset, columns, types, parameters and methodological suitability;
 - discusses validated results and drafts e-mails, comments and summaries from them;
 - manages the report, dataset preparation, summary tables per period and downloads on request;
-- **Statistical Assessment**: takes one question about your data and, after a short form and your confirmation of the column roles, runs by itself the analyses of the Define, Measure and Analyze stages and delivers a written review.
+- **Statistical Assessment**: takes one question about your data and, after a short form and your confirmation of the column roles, runs by itself the analyses of the Define, Measure and Analyze stages and delivers a written review. While it works, the chat shows only its progress; at the end it shows the review and every analysis it ran, each with its parameters.
 
 ## Requirements
 
@@ -64,6 +64,11 @@ LLM_BASE_URL=
 LLM_TEMPERATURE=0
 ```
 
+Two optional settings, off unless set to `true`:
+
+- `BETA_TEST_CONVERSATION_ENABLED=true` shows diagnostic panels on page 15 (the analysis plan, the investigation, the context and the last request);
+- `ASSESSMENT_SHOW_INTERNAL_DIALOGUE=true` shows the internal dialogue of a Statistical Assessment (the questions it sends to the conversation and the answers) in the chat.
+
 Supported providers:
 
 - `openai` — requires `LLM_API_KEY`;
@@ -83,7 +88,7 @@ Every statistical number is computed by the application's Python functions, neve
 - Numeric parameters come from you, from a default or from a validated result; a one-sided test runs only after you confirm its direction.
 - No observation is invented, imputed, removed or modified silently; changes to the dataset or the report wait for your confirmation.
 - The assistant's text is checked: numbers absent from the results, causal wording on associations and capability judged without a stable control chart add fixed notes.
-- Methods the application does not implement (for example CUSUM/EWMA or logistic regression) are explained and declared not available, never replaced by a similar method or simulated.
+- Methods the application does not implement (for example CUSUM and EWMA charts, Kruskal-Wallis, Box-Cox, Weibull or Gage R&R) are explained and declared not available, never replaced by a similar method or simulated.
 
 ## Known limitations
 
@@ -99,4 +104,8 @@ The `examples/` folder contains synthetic data for continuous processes, defects
 
 ## Methodological note
 
-The application is a didactic-operational tool. Conclusions must be evaluated together with knowledge of the process, quality and representativeness of the data, the measurement system, statistical assumptions and study design. In saturated DOEs or without residual degrees of freedom, effects may serve for screening, but p-values and inferential conclusions are not reliable.
+Kachi supports the analysis; it does not replace the judgement of whoever knows the process. Read every conclusion together with knowledge of the process, the quality and representativeness of the data, the measurement system, the assumptions of each method and the design of the study. A difference supported by the data is an association, not a proof of cause. In saturated DOEs, or without residual degrees of freedom, effects can serve for screening, but p-values and inferential conclusions are not reliable.
+
+## License
+
+Released under the [MIT License](LICENSE).

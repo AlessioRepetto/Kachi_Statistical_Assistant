@@ -7,7 +7,7 @@ st.set_page_config(
 )
 
 st.title("Kachi")
-st.subheader("Statistical process Analysis.")
+st.subheader("Statistical process analysis.")
 st.caption("Guided process analysis, quality tools, experimental design, reporting, and a controlled AI assistant.")
 
 st.markdown("Guided statistical analysis for process improvement, with no notebooks or code required.")

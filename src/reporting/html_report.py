@@ -155,7 +155,7 @@ HTML_TEMPLATE = r"""
 <body>
   <section class="cover">
     <h1>{{ project.title }}</h1>
-    <div class="subtitle">Statistical process Analysis.</div>
+    <div class="subtitle">Statistical process analysis.</div>
     <div class="subtitle">Report generated with Kachi</div>
     <div class="meta-grid">
       <div class="meta-card"><div class="meta-label">Author</div><div class="meta-value">{{ project.author }}</div></div>
